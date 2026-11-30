@@ -1318,6 +1318,25 @@
     .pe-bar { flex: 1; height: 6px; border-radius: 999px; background: #e2e8f0; overflow: hidden; }
     .pe-bar > i { display: block; height: 100%; border-radius: 999px; }
     .pe-chip-warn { padding: 3px 9px; border-radius: 999px; background: #fef3c7; color: #92400e; font-size: 11px; font-weight: 600; white-space: nowrap; }
+    /* Collapsed activity row. All of its colours are defined here and nowhere else:
+       status pill (.pe-pill--*), the one status line (.pe-line--*) and the bar. */
+    .pe-row-head { display: flex; align-items: center; gap: 12px; padding: 12px 16px; cursor: pointer; }
+    .pe-row-main { flex: 1; min-width: 0; }
+    .pe-row-side { display: flex; align-items: center; gap: 8px; flex: none; }
+    .pe-line { margin-top: 6px; font-size: 12px; color: #475569; }
+    .pe-line--warn { color: #92400e; font-weight: 600; }
+    .pe-line--soon { color: #92400e; font-weight: 600; }
+    .pe-line--late { color: #b91c1c; font-weight: 600; }
+    .pe-row .pe-bar > i { background: #0f766e; }
+    .pe-row--done .pe-bar > i { background: #15803d; }
+    .pe-pill { display: inline-flex; align-items: center; padding: 4px 10px; border-radius: var(--chip-radius, 999px); font-size: 11px; font-weight: 600; white-space: nowrap; background: #f1f5f9; color: #475569; }
+    .pe-pill--ok     { background: #dcfce7; color: #15803d; }
+    .pe-pill--active { background: #e0f2fe; color: #0369a1; }
+    .pe-pill--idle   { background: #f1f5f9; color: #475569; }
+    .pe-pill--late   { background: #fee2e2; color: #b91c1c; }
+    .pe-pill--closed { background: #f1f5f9; color: #64748b; }
+    .pe-chevron { width: 8px; height: 8px; margin: 0 4px; border-right: 2px solid #475569; border-bottom: 2px solid #475569; transform: translateY(-2px) rotate(45deg); transition: transform .15s; }
+    .pe-open .pe-chevron { transform: translateY(2px) rotate(-135deg); }
     .pe-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 1px; background: #e2e8f0; border-bottom: 1px solid #e2e8f0; }
     .pe-kpi { background: #fff; padding: 14px 20px; }
     .pe-kpi-l { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: #475569; }
@@ -11979,6 +11998,7 @@ function _wsToggleDetail(recordId, { detailPrefix, onOpen, focus = false } = {})
   if (!isOpen && onOpen) onOpen(recordId);
   detail.style.display = isOpen ? 'none' : 'block';
   detail.closest('.record-card')?.classList.toggle('record-expanded', !isOpen);
+  ownCard?.classList.contains('pe-row') && ownCard.classList.toggle('pe-open', !isOpen);
   if (!isOpen) {
     const card = detail.closest('.doc-item');
     if (card) setTimeout(() => card.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 30);
@@ -22135,10 +22155,11 @@ function _peUnitOptions(selected) {
 
 // ── Derive status ─────────────────────────────────────────────────────────────
 function _peDeriveStatus(task, trackingEntries) {
-  if (task.status === 'closed') return { label: 'Closed', color: '#6b7280' };
+  // Returns { label, tone }. Tone names map to .pe-pill--* in the stylesheet.
+  if (task.status === 'closed') return { label: 'Closed', tone: 'closed' };
   const progress = Number(task.progress_pct ?? task.actual_progress ?? task.avg_progress) || 0;
   if (task.status === 'completed' || progress >= 100)
-    return { label: 'Completed', color: '#10b981' };
+    return { label: 'Completed', tone: 'ok' };
   const localDate = (value) => {
     if (!value) return null;
     const [year, month, day] = String(value).slice(0, 10).split('-').map(Number);
@@ -22148,9 +22169,9 @@ function _peDeriveStatus(task, trackingEntries) {
   today.setHours(0, 0, 0, 0);
   const startDate = localDate(task.start_date);
   const endDate = localDate(task.end_date);
-  if (startDate && today < startDate) return { label: 'Not Yet Started', color: '#f59e0b' };
-  if (endDate && today > endDate) return { label: 'Delayed', color: '#ef4444' };
-  return { label: 'Ongoing', color: '#3b82f6' };
+  if (startDate && today < startDate) return { label: 'Not Yet Started', tone: 'idle' };
+  if (endDate && today > endDate) return { label: 'Delayed', tone: 'late' };
+  return { label: 'Ongoing', tone: 'active' };
 }
 
 
@@ -22222,6 +22243,79 @@ function _renderPEShell() {
   if (leader) document.getElementById('peAddBtn')?.addEventListener('click', () => _peOpenAddForm());
 }
 
+// ── Collapsed activity row ────────────────────────────────────────────────────
+// _peRowModel decides what a collapsed row says; _peRowHtml draws it. Neither sets a colour
+// (see .pe-pill--* and .pe-line--* in the stylesheet). To simplify the row further, drop a
+// field from the model and its line from the markup. Nothing else reads either function.
+function _peRowModel(r, formatDate) {
+  const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+  const pct = Math.min(100, Number(r.progress_pct ?? r.actual_progress ?? r.avg_progress) || 0);
+  const status = _peDeriveStatus(r);
+  const isQuantity = ['quantity', 'count'].includes(String(r.activity_type || '').toLowerCase()) &&
+    Number(r.planned_quantity) > 0;
+  const endDay = r.end_date ? new Date(`${String(r.end_date).slice(0, 10)}T00:00:00`) : null;
+  const todayDay = new Date();
+  todayDay.setHours(0, 0, 0, 0);
+  const dayDelta = endDay ? Math.round((endDay - todayDay) / 86400000) : null;
+  const reviewCount = Number(r.pending_report_count) || 0;
+
+  // The one status line under the progress bar: the most urgent thing, or nothing.
+  // Reviews waiting come first, then lateness. The pill already says "Delayed", so the
+  // line only adds how late, and stays empty when there is nothing to act on.
+  let line = null;
+  if (reviewCount) {
+    line = { tone: 'warn', text: `${plural(reviewCount, 'report')} to review` };
+  } else if (dayDelta !== null && status.tone !== 'ok' && status.tone !== 'closed') {
+    if (dayDelta < 0) line = { tone: 'late', text: `${plural(-dayDelta, 'day')} overdue` };
+    else if (dayDelta === 0) line = { tone: 'soon', text: 'Due today' };
+    else if (dayDelta <= 3) line = { tone: 'soon', text: `Due in ${plural(dayDelta, 'day')}` };
+  }
+
+  return {
+    id: r.id,
+    title: r.title,
+    pct,
+    done: pct >= 100,
+    statusLabel: status.label,
+    tone: status.tone,
+    amount: isQuantity
+      ? `${Number(r.approved_actual_quantity || 0)} of ${Number(r.planned_quantity)} ${r.unit || ''}`.trim() : '',
+    meta: [
+      String(r.activity_type || 'progress').replace(/_/g, ' '),
+      `${formatDate(r.start_date)} – ${formatDate(r.end_date)}`,
+      plural(Number(r.task_count) || 0, 'task'),
+    ],
+    line,
+  };
+}
+
+function _peRowHtml(m) {
+  const id = escapeHtml(String(m.id));
+  return `
+    <li class="doc-item pe-row${m.done ? ' pe-row--done' : ''}" data-id="${id}" data-tab-key="planning-execution">
+      <div class="doc-item-header pe-row-head" data-action="toggle">
+        <div class="pe-row-main">
+          <div class="pe-row-title">${escapeHtml(m.title)}</div>
+          <div class="pe-row-meta">${m.meta.map(part => escapeHtml(part)).join(' · ')}</div>
+          <div class="pe-row-bar">
+            <div class="pe-bar"><i style="width:${m.pct}%;"></i></div>
+            <strong>${m.pct}%</strong>${m.amount ? `<span>${escapeHtml(m.amount)}</span>` : ''}
+          </div>
+          ${m.line ? `<div class="pe-line pe-line--${m.line.tone}">${escapeHtml(m.line.text)}</div>` : ''}
+        </div>
+        <div class="pe-row-side">
+          <span id="pe-status-badge-${id}" class="pe-pill pe-pill--${m.tone}">${escapeHtml(m.statusLabel)}</span>
+          <span class="pe-chevron chevron-${id}" aria-hidden="true"></span>
+        </div>
+      </div>
+      <div class="doc-detail" id="pe-detail-${id}" style="display:none;border-top:1px solid #e5e7eb;">
+        <div id="pe-detail-inner-${id}" style="padding:16px;background:#f8fafc;">
+          <p style="color:#9ca3af;font-size:13px;text-align:center;padding:24px 0;">⏳ Loading…</p>
+        </div>
+      </div>
+    </li>`;
+}
+
 // ── Render list ───────────────────────────────────────────────────────────────
 function _renderPEList(records) {
   const recordsList = document.getElementById('recordsList');
@@ -22257,63 +22351,7 @@ function _renderPEList(records) {
           ${milestoneProgress != null ? ` · ${Math.round(Number(milestoneProgress))}% milestone progress` : ''}</span>
       </li>` : '';
 
-    const cards = items.map(r => {
-      const startDate = formatDate(r.start_date);
-      const endDate   = formatDate(r.end_date);
-      const pct       = Math.min(100, Number(r.progress_pct ?? r.actual_progress ?? r.avg_progress) || 0);
-      let barColor  = pct >= 100 ? '#15803d' : '#0f766e';
-      const hasQuantity = ['quantity', 'count'].includes(String(r.activity_type || '').toLowerCase()) &&
-        Number(r.planned_quantity) > 0;
-      const amountLine = hasQuantity
-        ? `${Number(r.approved_actual_quantity || 0)} of ${Number(r.planned_quantity)} ${r.unit || ''}`
-        : `${pct}% complete`;
-      const status = _peDeriveStatus(r);
-      const endDay = r.end_date ? new Date(`${String(r.end_date).slice(0, 10)}T00:00:00`) : null;
-      const todayDay = new Date();
-      todayDay.setHours(0, 0, 0, 0);
-      const dayDelta = endDay ? Math.round((endDay - todayDay) / 86400000) : null;
-      const timeNote = status.label === 'Completed' ? '' : dayDelta === null ? ''
-        : dayDelta < 0 ? `${Math.abs(dayDelta)} day${Math.abs(dayDelta) === 1 ? '' : 's'} overdue`
-          : dayDelta === 0 ? 'Due today' : `${dayDelta} day${dayDelta === 1 ? '' : 's'} left`;
-      const timeCls = !timeNote ? '' : dayDelta < 0 ? 'pe-due--late' : dayDelta <= 3 ? 'pe-due--soon' : '';
-      if (dayDelta !== null && dayDelta < 0 && pct < 100) barColor = '#b91c1c';
-      const amountDetail = hasQuantity ? `${Number(r.approved_actual_quantity || 0)} of ${Number(r.planned_quantity)} ${r.unit || ''}` : '';
-      const reviewCount = Number(r.pending_report_count) || 0;
-
-      return `
-        <li class="doc-item" data-id="${escapeHtml(String(r.id))}" data-tab-key="planning-execution"
-          style="background:#fff;border:1px solid #e5e7eb;border-radius:10px;
-          margin-bottom:8px;box-shadow:0 1px 3px rgba(0,0,0,.04);">
-          <div class="doc-item-header" data-action="toggle"
-            style="display:flex;flex-wrap:wrap;align-items:center;padding:12px 16px;cursor:pointer;gap:12px;">
-            <div style="flex:1;min-width:0;">
-              <div class="pe-row-title">${escapeHtml(r.title)}</div>
-              <div class="pe-row-meta">
-                ${escapeHtml(String(r.activity_type || 'progress').replace(/_/g, ' '))}
-                · ${escapeHtml(startDate)} – ${escapeHtml(endDate)}
-                ${timeNote ? ` · <span class="${timeCls}">${escapeHtml(timeNote)}</span>` : ''}
-                · ${Number(r.task_count) || 0} task${Number(r.task_count) === 1 ? '' : 's'}
-              </div>
-              <div class="pe-row-bar">
-                <div class="pe-bar"><i style="width:${pct}%;background:${barColor};"></i></div>
-                <strong>${pct}%</strong>${amountDetail ? `<span>${escapeHtml(amountDetail)}</span>` : ''}
-              </div>
-            </div>
-            <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
-              ${reviewCount ? `<span class="pe-chip-warn">${reviewCount} to review</span>` : ''}
-              <span id="pe-status-badge-${r.id}"
-                class="ui-chip" style="border-radius:var(--chip-radius);padding:4px 10px;font-size:11px;font-weight:600;
-                white-space:nowrap;background:${status.color}18;color:${status.color};">${status.label}</span>
-              <span style="color:#475569;font-size:16px;" class="chevron-${r.id}">▾</span>
-            </div>
-          </div>
-          <div class="doc-detail" id="pe-detail-${r.id}" style="display:none;border-top:1px solid #e5e7eb;">
-            <div id="pe-detail-inner-${r.id}" style="padding:16px;background:#f8fafc;">
-              <p style="color:#9ca3af;font-size:13px;text-align:center;padding:24px 0;">⏳ Loading…</p>
-            </div>
-          </div>
-        </li>`;
-    }).join('');
+    const cards = items.map(r => _peRowHtml(_peRowModel(r, formatDate))).join('');
 
     return header + cards;
   }).join('');
@@ -22324,10 +22362,8 @@ function _peUpdateStatusBadge(task, trackingEntries) {
   const badge = document.getElementById(`pe-status-badge-${task.id}`);
   if (!badge) return;
   const st = _peDeriveStatus(task, trackingEntries || []);
-  badge.style.background = st.color + '20';
-  badge.style.color       = st.color;
-  badge.style.border      = `1px solid ${st.color}60`;
-  badge.textContent       = st.label;
+  badge.className   = `pe-pill pe-pill--${st.tone}`;
+  badge.textContent = st.label;
 }
 
 // ── Async detail loader ───────────────────────────────────────────────────────
@@ -28535,9 +28571,7 @@ async function createStampArtworkCanvas(draft, stampType = 'APPROVED', targetWid
       const badge = document.getElementById(`pe-status-badge-${activity.id}`);
       if (badge) {
         const progress = pct(activity.certified_progress_pct);
-        badge.style.background = '#ecfdf5';
-        badge.style.color = '#047857';
-        badge.style.border = '1px solid #6ee7b7';
+        badge.className = 'pe-pill pe-pill--ok';
         badge.textContent = `Certified ${progress}%`;
       }
       return;
