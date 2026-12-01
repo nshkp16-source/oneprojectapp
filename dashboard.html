@@ -10998,6 +10998,7 @@ function openActualProgressPage(savedSchedule) {
       ms.derived_progress_pct = Number(result.derived_progress_pct) || 0;
       ms.override_pct = result.temporary_value?.value ?? null;
       ms.override_reason = result.temporary_value?.reason ?? null;
+      ms.activity_status = result.activity_status || ms.activity_status;
       const current = msList.find((item) =>
         String(item.id) === String(ms.id) && item._sourceTable === ms._sourceTable);
       if (current) Object.assign(current, ms);
@@ -11040,8 +11041,6 @@ function openActualProgressPage(savedSchedule) {
               ? '<button type="button" data-p3-withdraw-override>Withdraw temporary value</button>'
               : '<button type="button" data-p3-set-override>Set temporary value</button>'}
           </div>` : ''}
-          ${AppState.canWrite && completion.ok && ms.activity_status !== 'completed'
-            ? '<button type="button" data-p3-complete-activity-milestone style="margin-top:10px;">Complete milestone</button>' : ''}
         </div>`;
 
       const send = async (action, method, body = {}) => {
@@ -11076,28 +11075,40 @@ function openActualProgressPage(savedSchedule) {
         try { await send('override/withdraw', 'PUT'); }
         catch (error) { alert(`Unable to withdraw the temporary value: ${error.message}`); }
       });
-      panel.querySelector('[data-p3-complete-activity-milestone]')?.addEventListener('click', async (event) => {
-        if (!confirm('Complete this milestone? All linked contractor activities are certified and closed.')) return;
-        const button = event.currentTarget;
-        button.disabled = true;
-        try {
-          const response = await fetch(`${BACKEND}/api/complete-milestone`, {
-            method: 'POST',
-            headers: _authHeaders(true),
-            body: JSON.stringify({
-              projectId: AppState.projectId,
-              milestoneId: ms.id,
-              isExtensionMilestone: isExtMs,
-            }),
-          });
-          const payload = await response.json().catch(() => ({}));
-          if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
-          await openSchedulePanel();
-        } catch (error) {
-          button.disabled = false;
-          alert(`Unable to complete the milestone: ${error.message}`);
-        }
-      });
+      const logActions = document.getElementById('p3ActivityMilestoneLogActions');
+      if (logActions) {
+        const isCompleted = ms.activity_status === 'completed';
+        const actionLabel = isCompleted ? 'Reopen milestone' : 'Mark milestone complete';
+        const actionMarkup = canManage && (isCompleted || completion.ok)
+          ? `<button type="button" data-p3-milestone-log-action style="padding:8px 12px;">${actionLabel}</button>`
+          : '';
+        logActions.innerHTML = actionMarkup;
+        logActions.querySelector('[data-p3-milestone-log-action]')?.addEventListener('click', async (event) => {
+          const button = event.currentTarget;
+          if (!confirm(isCompleted
+            ? 'Reopen this milestone so progress can continue to be recorded?'
+            : 'All linked activities are closed. Mark this milestone as complete?')) return;
+          button.disabled = true;
+          try {
+            const endpoint = isCompleted ? `${API}/reopen-milestone` : `${API}/complete-milestone`;
+            const response = await _wcFetch(endpoint, {
+              method: 'POST',
+              body: JSON.stringify({
+                projectId: AppState.projectId,
+                milestoneId: ms.id,
+                isExtensionMilestone: isExtMs,
+              }),
+            });
+            if (!response) throw new Error('Your session could not be refreshed. Please sign in again.');
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
+            await openSchedulePanel();
+          } catch (error) {
+            button.disabled = false;
+            alert(`Unable to ${isCompleted ? 'reopen' : 'complete'} the milestone: ${error.message}`);
+          }
+        });
+      }
     } catch (error) {
       if (token === _renderToken) panel.innerHTML = `<div class="sc-card-hdr"><span class="sc-card-label">Activity-driven milestone</span></div><p style="padding:14px 20px;color:#b91c1c;">Could not load certified activity progress: ${escapeHtml(error.message)}</p>`;
     }
@@ -11151,7 +11162,7 @@ function openActualProgressPage(savedSchedule) {
           <span class="sc-tag ${completed ? 'sc-tag-ok' : ms.activity_status === 'in_progress' ? 'sc-tag-ok' : 'sc-tag-ns'}">
             ${completed ? 'Completed' : ms.activity_status === 'in_progress' ? 'In Progress' : 'Not Started'}
           </span>
-          ${completed && AppState.canWrite ? `<button class="sc-btn sc-btn-warn" id="p3ReopenMsBtn" style="padding:5px 9px;font-size:11px;">Edit / Reopen</button>` : ''}
+          ${completed && AppState.canWrite && ms.progress_source !== 'activities' ? `<button class="sc-btn sc-btn-warn" id="p3ReopenMsBtn" style="padding:5px 9px;font-size:11px;">Edit / Reopen</button>` : ''}
         </div>
       </div>
       <div style="padding:16px 20px 20px;">
@@ -11245,6 +11256,7 @@ function openActualProgressPage(savedSchedule) {
               </div>`)
         }
       </div>
+      ${ms.progress_source === 'activities' ? '<div id="p3ActivityMilestoneLogActions" style="display:flex;justify-content:flex-end;padding:12px 20px;"></div>' : ''}
     </div>
 
     <!-- PROGRESS ENTRY: kept last so the current milestone and history are visible first -->
@@ -24551,19 +24563,60 @@ function _peWireActivityCard(recordId, card, cachedRecord, verificationData) {
         url = `${API}/rework/${encodeURIComponent(form.dataset.reworkId)}/correct`;
         body = values;
       }
-      const method = ['request', 'raise-rework', 'revise'].includes(form.dataset.peForm) ? 'POST' : 'PUT';
+        const method = ['request', 'raise-rework', 'revise'].includes(form.dataset.peForm) ? 'POST' : 'PUT';
       const response = await _wcFetch(url, { method, body: body instanceof FormData ? body : JSON.stringify(body) });
       if (!response) throw new Error('Your session could not be refreshed. Please sign in again.');
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
+      let milestoneCompletedNow = false;
+      let milestonePromptError = null;
+      const activity = card.activity || {};
+      if (form.dataset.peForm === 'decision' && result.activity_closed && result.milestone && activity.drives_milestone) {
+        const milestoneKind = activity.baseline_milestone_id ? 'baseline' : 'additional';
+        const milestoneId = activity.baseline_milestone_id || activity.additional_milestone_id;
+        const projectId = localStorage.getItem('activeProjectId');
+        if (milestoneId && projectId) {
+          try {
+            const detailResponse = await _wcFetch(
+              `${API}/milestones/${milestoneKind}/${encodeURIComponent(milestoneId)}/progress-detail`,
+            );
+            if (!detailResponse) throw new Error('Your session could not be refreshed. Please sign in again.');
+            const detail = await detailResponse.json().catch(() => ({}));
+            if (!detailResponse.ok) throw new Error(detail.error || `HTTP ${detailResponse.status}`);
+            if (detail.can_complete?.ok && window.confirm(
+              'The final linked activity has been closed. Complete this milestone now? Choose Cancel to do this later from the milestone progress log.',
+            )) {
+              const completeResponse = await _wcFetch(`${API}/complete-milestone`, {
+                method: 'POST',
+                body: JSON.stringify({
+                  projectId,
+                  milestoneId,
+                  isExtensionMilestone: milestoneKind === 'additional',
+                }),
+              });
+              if (!completeResponse) throw new Error('Your session could not be refreshed. Please sign in again.');
+              const completionResult = await completeResponse.json().catch(() => ({}));
+              if (!completeResponse.ok) throw new Error(completionResult.error || `HTTP ${completeResponse.status}`);
+              milestoneCompletedNow = true;
+            }
+          } catch (error) {
+            console.error('Milestone completion prompt failed after activity closure:', error);
+            milestonePromptError = error.message || 'The milestone completion prompt could not be completed.';
+          }
+        }
+      }
       for (const photoUrl of form._peDecisionPhotoUrls || []) URL.revokeObjectURL(photoUrl);
       sessionStorage.setItem(`pe-activity-tab-${recordId}`, selectedTab());
       await _peLoadDetail(recordId, 'planning-execution');
       delete recordsCache['planning-execution'];
-      _peShowActivityNotice(recordId, form.dataset.peForm === 'request' ? 'Verification request submitted.' :
+      const successNotice = form.dataset.peForm === 'request' ? 'Verification request submitted.' :
         form.dataset.peForm === 'revise' ? 'Decision revised.' :
         form.dataset.peForm === 'inspect' ? 'Inspector recommendation submitted.' :
-          form.dataset.peForm.includes('rework') ? 'Rework item updated.' : 'Verification decision recorded.');
+          form.dataset.peForm.includes('rework') ? 'Rework item updated.' : 'Verification decision recorded.';
+      _peShowActivityNotice(recordId, milestonePromptError
+        ? `${successNotice} The milestone was not completed: ${milestonePromptError} You can try later from its progress log.`
+        : milestoneCompletedNow ? `${successNotice} The milestone is now complete.`
+          : successNotice, Boolean(milestonePromptError));
     } catch (err) {
       _peShowActivityNotice(recordId, `Could not save this item: ${err.message}`, true);
       if (submit) { submit.disabled = false; submit.textContent = 'Try again'; }
