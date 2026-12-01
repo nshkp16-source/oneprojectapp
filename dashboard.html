@@ -24329,6 +24329,16 @@ function _peCertificationPanel(activity, tasks, reports, verifications, rework, 
   const requestNote = contractorLeader && !requestForm
     ? (pending.length ? 'A verification request is already awaiting a decision.'
       : 'There is no new progress, completed hold point, or completion request available for verification yet.') : '';
+  const canCloseActivity = consultantLeader && activity.drives_milestone && activity.status !== 'closed';
+  const activityCloseBlocker = (Number(activity.certified_progress_pct) || 0) < 100
+    ? 'Activity progress must be 100% certified.'
+    : openRework.length ? 'Close all open rework and snags first.' : '';
+  const closeActivityAction = canCloseActivity ? `
+    <div style="margin-top:10px;">
+      <button class="rc-btn rc-btn--sm" type="button" data-pe-action="close-activity"
+        ${activityCloseBlocker ? `disabled title="${escapeHtml(activityCloseBlocker)}"` : ''}>Close this activity</button>
+      ${activityCloseBlocker ? `<div style="margin-top:4px;font-size:11px;color:#64748b;">${escapeHtml(activityCloseBlocker)}</div>` : ''}
+    </div>` : '';
   const sections = [
     requestForm || requestNote
       ? csec('request', 'Request verification', '', requestForm ? 'Ready to request' : pending.length ? 'Already pending' : 'Not available yet',
@@ -24349,7 +24359,8 @@ function _peCertificationPanel(activity, tasks, reports, verifications, rework, 
         data-milestone-kind="${activity.baseline_milestone_id ? 'baseline' : 'additional'}"
         data-milestone-id="${escapeHtml(String(activity.baseline_milestone_id || activity.additional_milestone_id || ''))}"
         data-milestone-title="${escapeHtml(activity.baseline_milestone_title || activity.additional_milestone_title || activity.milestone_name || '')}"
-        style="margin-top:10px;">Open milestone progress</button>`),
+        style="margin-top:10px;">Open milestone progress</button>
+      ${closeActivityAction}`),
   ].join('');
   return `<div data-pe-csec-root>
     <button type="button" class="bottom-list-back pe-sec-back" data-pe-csec-back>← Back to certification</button>
@@ -24578,7 +24589,35 @@ function _peWireActivityCard(recordId, card, cachedRecord, verificationData) {
       if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
       let milestoneCompletedNow = false;
       let milestonePromptError = null;
+      let activityCloseError = null;
       const activity = card.activity || {};
+      const decidedVerification = (verificationData.verifications || [])
+        .find(item => String(item.id) === String(form.dataset.verificationId));
+      const isFinalProgressDecision = form.dataset.peForm === 'decision'
+        && decidedVerification?.kind === 'progress'
+        && values.status !== 'rejected'
+        && Number(result.certified_progress_pct) >= 100
+        && activity.drives_milestone
+        && !result.activity_closed
+        && !(verificationData.rework || []).some(item => item.status !== 'closed');
+      if (isFinalProgressDecision && window.confirm(
+        'This approval certifies the activity at 100%. Close the activity now? Choose Cancel to leave it open and close it later from the activity details.',
+      )) {
+        try {
+          const closeResponse = await _wcFetch(`${API}/activities/${encodeURIComponent(recordId)}/close`, {
+            method: 'POST',
+            body: JSON.stringify({}),
+          });
+          if (!closeResponse) throw new Error('Your session could not be refreshed. Please sign in again.');
+          const closeResult = await closeResponse.json().catch(() => ({}));
+          if (!closeResponse.ok) throw new Error(closeResult.error || `HTTP ${closeResponse.status}`);
+          result.activity_closed = true;
+          result.milestone = closeResult.milestone;
+        } catch (error) {
+          console.error('Activity close failed after final progress certification:', error);
+          activityCloseError = error.message || 'The activity could not be closed.';
+        }
+      }
       if (form.dataset.peForm === 'decision' && result.activity_closed && result.milestone && activity.drives_milestone) {
         const milestoneKind = activity.baseline_milestone_id ? 'baseline' : 'additional';
         const milestoneId = activity.baseline_milestone_id || activity.additional_milestone_id;
@@ -24621,10 +24660,13 @@ function _peWireActivityCard(recordId, card, cachedRecord, verificationData) {
         form.dataset.peForm === 'revise' ? 'Decision revised.' :
         form.dataset.peForm === 'inspect' ? 'Inspector recommendation submitted.' :
           form.dataset.peForm.includes('rework') ? 'Rework item updated.' : 'Verification decision recorded.';
-      _peShowActivityNotice(recordId, milestonePromptError
-        ? `${successNotice} The milestone was not completed: ${milestonePromptError} You can try later from its progress log.`
-        : milestoneCompletedNow ? `${successNotice} The milestone is now complete.`
-          : successNotice, Boolean(milestonePromptError));
+      const followupNotice = activityCloseError
+        ? `${successNotice} The activity remains open: ${activityCloseError}. You can try again from the activity details.`
+        : milestonePromptError
+          ? `${successNotice} The milestone was not completed: ${milestonePromptError} You can try later from its progress log.`
+          : milestoneCompletedNow ? `${successNotice} The milestone is now complete.`
+            : successNotice;
+      _peShowActivityNotice(recordId, followupNotice, Boolean(activityCloseError || milestonePromptError));
     } catch (err) {
       _peShowActivityNotice(recordId, `Could not save this item: ${err.message}`, true);
       if (submit) { submit.disabled = false; submit.textContent = 'Try again'; }
@@ -24644,6 +24686,27 @@ function _peWireActivityCard(recordId, card, cachedRecord, verificationData) {
       _peShowActivityNotice(recordId, `Could not close the item: ${error.message}`, true);
     }
   }));
+  container.querySelector('[data-pe-action="close-activity"]')?.addEventListener('click', async (event) => {
+    const button = event.currentTarget;
+    if (!window.confirm('Close this activity? It will no longer accept new task progress.')) return;
+    button.disabled = true;
+    try {
+      const response = await _wcFetch(`${API}/activities/${encodeURIComponent(recordId)}/close`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      if (!response) throw new Error('Your session could not be refreshed. Please sign in again.');
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
+      sessionStorage.setItem(`pe-activity-tab-${recordId}`, selectedTab());
+      await _peLoadDetail(recordId, 'planning-execution');
+      delete recordsCache['planning-execution'];
+      _peShowActivityNotice(recordId, 'Activity closed. You can now complete the linked milestone if it is eligible.');
+    } catch (error) {
+      button.disabled = false;
+      _peShowActivityNotice(recordId, `Could not close the activity: ${error.message}`, true);
+    }
+  });
   container.querySelectorAll('[data-pe-action="withdraw"]').forEach(button => button.addEventListener('click', async () => {
     if (!window.confirm('Withdraw this pending verification request?')) return;
     button.disabled = true;
