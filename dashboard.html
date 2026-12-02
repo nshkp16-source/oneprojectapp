@@ -23835,6 +23835,12 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
   const progress = clientView ? certified : Math.max(0, Math.min(100, Number(activity.progress_pct) || 0));
   const start = activity.start_date ? String(activity.start_date).slice(0, 10) : '—';
   const end = activity.end_date ? String(activity.end_date).slice(0, 10) : '—';
+  const openReworkCount = rework.filter(item => item.status !== 'closed').length;
+  const canCloseFromCard = viewerSide === 'Consultant' && isWCLeader(window.currentUserRole)
+    && activity.drives_milestone && activity.status !== 'closed';
+  const closeBlocker = (Number(activity.certified_progress_pct) || 0) < 100
+    ? 'Activity progress must be 100% certified.'
+    : openReworkCount ? 'Close all open rework and snags first.' : '';
   const dateValue = value => {
     if (!value || value === '—') return null;
     const [year, month, day] = String(value).slice(0, 10).split('-').map(Number);
@@ -23867,6 +23873,28 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
         <div><div class="pe-label">Scope</div><div class="pe-text">${escapeHtml(activity.description || 'No scope description provided.')}</div></div>
         <div><div class="pe-label">Finished when</div><div class="pe-text">${escapeHtml(activity.done_when || 'No completion condition provided.')}</div></div>
       </div>
+      ${activity.drives_milestone && milestoneTitle ? `
+      <div class="pe-panel">
+        <div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:flex-start;">
+          <div>
+            <div class="pe-label">Milestone</div>
+            <div style="font-size:15px;font-weight:700;margin-top:3px;">${escapeHtml(milestoneTitle)}</div>
+            <div style="font-size:12px;color:#475569;margin-top:5px;">
+              ${Number(activity.milestone_weight_pct) || 0}% of milestone${milestoneStart || milestoneEnd ? ` · ${escapeHtml(dateText(milestoneStart))} – ${escapeHtml(dateText(milestoneEnd))}` : ''}
+            </div>
+            <div style="font-size:12px;color:#475569;margin-top:5px;">
+              ${clientView ? '' : 'Claimed '}<strong>${clientView ? certified : Number(activity.claimed_progress_pct) || 0}%</strong>
+              ${clientView ? ' certified' : ` · Certified <strong>${certified}%</strong>`}
+            </div>
+          </div>
+        </div>
+        ${canCloseFromCard ? `
+          <div style="margin-top:10px;">
+            <button type="button" class="rc-btn rc-btn--sm" data-pe-action="close-activity"
+              ${closeBlocker ? `disabled title="${escapeHtml(closeBlocker)}"` : ''}>Close this activity</button>
+            ${closeBlocker ? `<div style="margin-top:4px;font-size:11px;color:#64748b;">${escapeHtml(closeBlocker)}</div>` : ''}
+          </div>` : ''}
+      </div>` : ''}
       <details class="pe-panel pe-fold">
         <summary><span class="pe-label">Planned resources</span><span class="pe-fold-hint" aria-hidden="true"></span></summary>
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:16px;margin-top:12px;">
@@ -24065,7 +24093,9 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
         ${(() => {
           const kpi = (label, value, color) => `<div class="pe-kpi"><div class="pe-kpi-l">${label}</div><div class="pe-kpi-v"${color ? ` style="color:${color};"` : ''}>${value}</div></div>`;
           if (clientView) return kpi('Certified', `${certified}%`, '#0f766e');
-          return kpi('Claimed', `${progress}%`) + (activity.drives_milestone ? kpi('Certified', `${certified}%`, '#0f766e') : '');
+              return kpi('Claimed', `${progress}%`) + (activity.drives_milestone
+                ? kpi('Milestone share', `${Number(activity.milestone_weight_pct) || 0}%`) + kpi('Certified', `${certified}%`, '#0f766e')
+                : '');
         })()}
       </div>
       ${clientView ? '' : `<details class="pe-more-figs">
@@ -24353,15 +24383,6 @@ function _peCertificationPanel(activity, tasks, reports, verifications, rework, 
     rework.length
       ? csec('rework', 'Rework and snags', openRework.length ? `<span class="pe-chip-warn">${openRework.length} open</span>` : '', `${rework.length} total`, reworkActions) : '',
     reworkForm ? csec('raise', 'Raise rework or snag', '', '', reworkForm) : '',
-    csec('milestone', 'Milestone', '', milestoneName, `
-      <div style="font-size:12px;color:#475569;">${escapeHtml(milestoneName)}</div>
-      <div style="margin-top:6px;font-size:12px;color:#475569;">Request verification when this milestone’s work is ready to be checked.</div>
-      <button class="rc-btn rc-btn--sm" type="button" data-pe-action="open-milestone"
-        data-milestone-kind="${activity.baseline_milestone_id ? 'baseline' : 'additional'}"
-        data-milestone-id="${escapeHtml(String(activity.baseline_milestone_id || activity.additional_milestone_id || ''))}"
-        data-milestone-title="${escapeHtml(activity.baseline_milestone_title || activity.additional_milestone_title || activity.milestone_name || '')}"
-        style="margin-top:10px;">Open milestone progress</button>
-      ${closeActivityAction}`),
   ].join('');
   return `<div data-pe-csec-root>
     <button type="button" class="bottom-list-back pe-sec-back" data-pe-csec-back>← Back to certification</button>
