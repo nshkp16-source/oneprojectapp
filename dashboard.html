@@ -5131,7 +5131,10 @@ const OPA_FR = Object.assign(Object.create(null), {
   "Certified progress while the snag is open (%)": "Progression certifiée tant que la réserve est ouverte (%)",
   "Decide without the pending inspector recommendation": "Décider sans la recommandation de l'inspecteur en attente",
   "Submit decision": "Soumettre la décision",
-  "Revise certified progress": "Réviser la progression certifiée",
+  "Revise decision": "Réviser la décision",
+  "Verify as claimed": "Vérifier selon la progression déclarée",
+  "Reject decision": "Rejeter la décision",
+  "Revised to": "Décision révisée en",
   "Reason for revision": "Motif de la révision",
   "Save revised decision": "Enregistrer la décision révisée",
   "Withdraw request": "Retirer la demande",
@@ -23792,7 +23795,7 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
   const canEditAttachments = Boolean(card.can_edit_activity);
   const pendingReviewCount = verifications.filter(item => item.status === 'pending').length;
   const canCertify = Boolean(activity.drives_milestone && activity.side === 'Contractor' && viewerSide !== 'Client'
-    && (viewerSide !== 'Consultant' || pendingReviewCount > 0));
+    && (viewerSide !== 'Consultant' || verifications.length > 0));
   const tabs = [
     ['overview', 'Overview'],
     ['work', 'Work', hideTasksTab ? 0 : tasks.length],
@@ -24238,14 +24241,24 @@ function _peCertificationPanel(activity, tasks, reports, verifications, rework, 
       </form>` : '';
     const revisions = Array.isArray(item.decision_revisions) ? item.decision_revisions : [];
     const latestRevision = revisions[revisions.length - 1];
+    const effectiveStatus = item.effective_status || latestRevision?.revised_status || item.status;
+    const effectiveCertifiedProgress = Object.prototype.hasOwnProperty.call(item, 'effective_certified_progress_pct')
+      ? item.effective_certified_progress_pct
+      : latestRevision ? latestRevision.revised_certified_pct : item.certified_progress_pct;
     const revisionHistory = revisions.map(revision => `<div style="margin-top:5px;font-size:11px;color:#64748b;">
-      Revised to ${Number(revision.revised_certified_pct)}% by ${escapeHtml(revision.changed_by_role || 'consultant')} on ${escapeHtml(String(revision.changed_at || '').slice(0, 10))}: ${escapeHtml(revision.reason || '')}
+      Revised to ${revision.revised_status === 'rejected' ? 'Rejected' : `${Number(revision.revised_certified_pct)}% (${String(revision.revised_status || '').replace(/_/g, ' ')})`} by ${escapeHtml(revision.changed_by_role || 'consultant')} on ${escapeHtml(String(revision.changed_at || '').slice(0, 10))}: ${escapeHtml(revision.reason || '')}
     </div>`).join('');
-    const reviseForm = consultantLeader && ['verified', 'verified_with_changes'].includes(item.status) ? `
+    const reviseForm = consultantLeader && ['verified', 'verified_with_changes'].includes(effectiveStatus) ? `
       <form data-pe-form="revise" data-verification-id="${escapeHtml(String(item.id))}" style="margin-top:12px;padding-top:12px;border-top:1px solid #e2e8f0;">
-        <strong style="font-size:12px;color:#334155;">Revise certified progress</strong>
-        <label style="display:block;margin-top:8px;font-size:12px;color:#475569;">Certified progress (%)
-          <input name="certified_progress_pct" type="number" min="0" max="${Number(item.claimed_progress_pct) || 100}" step="0.1" value="${Number(latestRevision?.revised_certified_pct ?? item.certified_progress_pct) || 0}" required style="display:block;width:100%;margin-top:5px;padding:8px;border:1px solid #cbd5e1;border-radius:7px;box-sizing:border-box;"></label>
+        <strong style="font-size:12px;color:#334155;">Revise decision</strong>
+        <label style="display:block;margin-top:8px;font-size:12px;color:#475569;">Decision
+          <select name="status" data-pe-revise-status style="display:block;width:100%;margin-top:5px;padding:8px;border:1px solid #cbd5e1;border-radius:7px;">
+            <option value="verified" ${effectiveStatus === 'verified' ? 'selected' : ''}>Verify as claimed</option>
+            <option value="verified_with_changes" ${effectiveStatus === 'verified_with_changes' ? 'selected' : ''}>Verify with changes</option>
+            <option value="rejected">Reject decision</option>
+          </select></label>
+        <label data-pe-revise-certified-field style="display:${effectiveStatus === 'verified_with_changes' ? 'block' : 'none'};margin-top:8px;font-size:12px;color:#475569;">Certified progress (%)
+          <input name="certified_progress_pct" type="number" min="0" max="${Number(item.claimed_progress_pct) || 100}" step="0.1" value="${Number(effectiveCertifiedProgress) || 0}" ${effectiveStatus === 'verified_with_changes' ? 'required' : 'disabled'} style="display:block;width:100%;margin-top:5px;padding:8px;border:1px solid #cbd5e1;border-radius:7px;box-sizing:border-box;"></label>
         <label style="display:block;margin-top:8px;font-size:12px;color:#475569;">Reason for revision
           <textarea name="reason" rows="2" required style="display:block;width:100%;margin-top:5px;padding:8px;border:1px solid #cbd5e1;border-radius:7px;box-sizing:border-box;"></textarea></label>
         <button class="rc-btn rc-btn--sm" type="submit" style="margin-top:8px;">Save revised decision</button>
@@ -24256,7 +24269,7 @@ function _peCertificationPanel(activity, tasks, reports, verifications, rework, 
     const receiptNote = viewerSide !== 'Contractor' ? ''
       : item.status === 'pending' ? (receiptDay ? ` · Opened by the consultant ${receiptDay}, no decision yet` : ' · Not opened by the consultant yet')
       : receiptDay ? ` · First opened by the consultant ${receiptDay}` : '';
-    const vStatus = String(item.status || '');
+    const vStatus = String(effectiveStatus || '');
     const vCls = vStatus === 'pending' ? '' : ['verified', 'verified_with_changes'].includes(vStatus) ? 'pe-tchip--ok' : vStatus === 'rejected' ? 'pe-tchip--bad' : '';
     const vChip = vStatus === 'pending'
       ? `<span class="pe-chip-warn">Pending</span>`
@@ -24468,6 +24481,20 @@ function _peWireActivityCard(recordId, card, cachedRecord, verificationData) {
     if (snagFields) snagFields.style.display = select.value === 'verified' ? 'block' : 'none';
     if (form) updateDecisionFormState(form);
   }));
+  const updateRevisedForm = (form) => {
+    const status = form.querySelector('[data-pe-revise-status]')?.value || '';
+    const field = form.querySelector('[data-pe-revise-certified-field]');
+    const input = field?.querySelector('input[name="certified_progress_pct"]');
+    if (field) field.style.display = status === 'verified_with_changes' ? 'block' : 'none';
+    if (input) {
+      input.disabled = status !== 'verified_with_changes';
+      input.required = status === 'verified_with_changes';
+    }
+  };
+  container.querySelectorAll('[data-pe-form="revise"]').forEach((form) => {
+    form.querySelector('[data-pe-revise-status]')?.addEventListener('change', () => updateRevisedForm(form));
+    updateRevisedForm(form);
+  });
   const updateDecisionFormState = (form) => {
     const note = form.querySelector('[data-pe-certification-note]')?.value.trim() || '';
     const status = form.querySelector('[data-pe-decision-status]')?.value || '';
