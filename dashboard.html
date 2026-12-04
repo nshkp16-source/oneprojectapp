@@ -17919,7 +17919,7 @@ bottomContent.addEventListener('click', (e) => {
   if (!actionEl) return;
   const action = actionEl.getAttribute('data-action');
   const WC_ACTIONS = new Set([
-    'wc-update','wc-delete','wc-submit-progress',
+    'wc-submit-progress',
     'wc-validate','wc-dl-task','wc-dl-progress',
     'wc-query-create','wc-query-answer','wc-query-resolve',
     'wc-task-card-action','wc-capture-report-location',
@@ -17931,8 +17931,6 @@ bottomContent.addEventListener('click', (e) => {
   const tabKey   = item?.getAttribute('data-tab-key') || 'work-center';
   const recordId = item?.getAttribute('data-id');
 
-  if (action === 'wc-update')          { _wcHandleUpdate(recordId, tabKey); return; }
-  if (action === 'wc-delete')          { _wcHandleDelete(recordId, tabKey); return; }
   if (action === 'wc-submit-progress') {
     _wcHandleSubmitProgress(actionEl.getAttribute('data-task-id') || recordId, tabKey);
     return;
@@ -18327,8 +18325,6 @@ async function _wcLoadDetail(recordId, tabKey) {
   if (!task) { container.innerHTML=`<p style="color:#ef4444;text-align:center;">Task not found.</p>`; return; }
 
   const leader         = window.isCurrentUserLeader === true;
-  const assignedMembers= Array.isArray(task.assigned_members) ? task.assigned_members : [];
-
   try {
     const projectId = localStorage.getItem('activeProjectId');
     const [res, queryRes] = await Promise.all([
@@ -18360,8 +18356,7 @@ async function _wcLoadDetail(recordId, tabKey) {
       _wcTabifyDetail(container, task, myEntries, queries, false, true);
     }
 
-    _wcWireDetailButtons(recordId, task, leader);
-    if (leader) _wcWirePMMembers(recordId, assignedMembers);
+    _wcWireDetailButtons(recordId, task);
     await _wcRenderTaskCardExtras(task, container, leader, progressEntries);
   } catch (err) {
     console.error('WC detail load error:', err);
@@ -19063,7 +19058,7 @@ function _wcPMView(task, progressEntries) {
         <div style="display:flex;align-items:center;justify-content:space-between;
           padding-bottom:10px;border-bottom:2px solid #e5e7eb;margin-bottom:14px;">
           <span></span><div style="display:flex;gap:6px;">
-            <button id="wc-edit-btn-${task.id}" data-action="wc-toggle-edit"
+            <button data-action="wc-edit-task"
               style="padding:4px 12px;font-size:11px;font-weight:600;background:#f3f4f6;
               color:#374151;border:1px solid #d1d5db;border-radius:6px;cursor:pointer;">
               Edit</button>
@@ -19098,91 +19093,6 @@ function _wcPMView(task, progressEntries) {
           </div>
         </div>
 
-        <div id="wc-edit-${task.id}" style="display:none;flex-direction:column;gap:11px;">
-          <div style="padding:8px 12px;background:#fffbeb;border:1px solid #fcd34d;
-            border-radius:8px;font-size:12px;color:#92400e;margin-bottom:2px;">
-            Edit mode — changes save on Update button</div>
-          <div>
-            ${_wcLabel('Title *')}
-            ${_wcInput(`wc-ed-title-${task.id}`, 'text', task.title)}
-          </div>
-          <div>
-            ${_wcLabel('Description')}
-            <textarea id="wc-ed-desc-${task.id}"
-              style="width:100%;min-height:70px;padding:9px 10px;border:1px solid #d1d5db;
-              border-radius:8px;font-size:13px;resize:vertical;box-sizing:border-box;">${escapeHtml(task.description||'')}</textarea>
-          </div>
-          <div>
-            ${_wcLabel('Work Package')}
-            ${_wcInput(`wc-ed-pkg-${task.id}`, 'text', task.work_package)}
-          </div>
-          <div>
-            ${_wcLabel('Task Location')}
-            <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;">
-              ${['block','floor','zone','grid','drawing'].map((key) => `
-                <input id="wc-ed-location-${task.id}-${key}" type="text" maxlength="150"
-                  value="${escapeHtml(task[`location_${key}`] || '')}"
-                  placeholder="${key[0].toUpperCase()+key.slice(1)}"
-                  style="width:100%;padding:8px 10px;border:1px solid #d1d5db;border-radius:8px;box-sizing:border-box;font:inherit;"/>`).join('')}
-            </div>
-          </div>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
-            <div>
-              ${_wcLabel('Start Date *')}
-              ${_wcInput(`wc-ed-start-${task.id}`, 'date', (task.start_date||'').slice(0,10))}
-            </div>
-            <div>
-              ${_wcLabel('End Date *')}
-              ${_wcInput(`wc-ed-end-${task.id}`, 'date', (task.end_date||'').slice(0,10))}
-            </div>
-          </div>
-          <div>
-            ${_wcLabel('Priority')}
-            <select id="wc-ed-priority-${task.id}"
-              style="width:100%;padding:9px 10px;border:1px solid #d1d5db;border-radius:8px;font-size:13px;">
-              <option value="low"    ${(task.priority||'normal')==='low'   ?'selected':''}>Low</option>
-              <option value="normal" ${(task.priority||'normal')==='normal'?'selected':''}>Normal</option>
-              <option value="high"   ${(task.priority||'normal')==='high'  ?'selected':''}>High</option>
-            </select>
-          </div>
-          <div style="display:flex;align-items:flex-start;gap:10px;padding:10px 12px;
-            background:#f9fafb;border:1px solid #e5e7eb;border-radius:8px;cursor:pointer;"
-            onclick="document.getElementById('wc-ed-close-${task.id}').click()">
-            <input type="checkbox" id="wc-ed-close-${task.id}"
-              onclick="event.stopPropagation()"
-              style="width:15px;height:15px;margin-top:2px;accent-color:#007B8A;cursor:pointer;flex-shrink:0;"/>
-            <div>
-              <div style="font-size:13px;font-weight:600;color:#374151;">Mark task as Closed</div>
-              <div style="font-size:11px;color:#9ca3af;margin-top:2px;">
-                Status is otherwise derived from dates automatically.</div>
-            </div>
-          </div>
-          <div>
-            ${_wcLabel('Assigned Members (your side)')}
-            <div id="wc-members-${task.id}"
-              style="max-height:200px;overflow-y:auto;border:1px solid #e5e7eb;
-              border-radius:8px;padding:8px;background:#f9fafb;">
-              <p style="font-size:12px;color:#9ca3af;text-align:center;padding:8px 0;">Loading team members…</p>
-            </div>
-          </div>
-          <div>
-            ${_wcLabel('Attachment (optional)')}
-            <input id="wc-ed-file-${task.id}" type="file" accept="*/*" style="font-size:12px;color:#374151;"/>
-            ${task.linked_file_name?`<div style="font-size:11px;color:#6b7280;margin-top:3px;">
-              Current: <strong>${escapeHtml(task.linked_file_name)}</strong></div>`:''}
-          </div>
-          <div style="display:flex;gap:8px;padding-top:4px;">
-            <button data-action="wc-update"
-              style="flex:1;padding:10px;font-size:13px;font-weight:700;background:#007B8A;
-              color:#fff;border:none;border-radius:8px;cursor:pointer;">💾 Update Task</button>
-            <button data-action="wc-delete"
-              style="padding:10px 12px;font-size:12px;font-weight:600;background:#fff1f2;
-              color:#991b1b;border:1px solid #fca5a5;border-radius:8px;cursor:pointer;">Delete task</button>
-            <button data-action="wc-cancel-edit"
-              style="padding:10px 14px;font-size:13px;font-weight:600;background:#f3f4f6;
-              color:#374151;border:1px solid #d1d5db;border-radius:8px;cursor:pointer;">✕</button>
-          </div>
-        </div>
       </div>
 
       <div style="background:#fff;border:1px solid #e5e7eb;border-radius:12px;padding:16px;">
@@ -20516,123 +20426,13 @@ function _wcTabifyDetail(container, task, entries, queries, leader, assigned) {
   }
 }
 
-function _wcWireDetailButtons(recordId, task, leader) {
+function _wcWireDetailButtons(recordId, task) {
   const container = document.getElementById(`wc-detail-${recordId}`);
   if (!container) return;
 
-  container.querySelector(`[data-action="wc-toggle-edit"]`)
-    ?.addEventListener('click', () => {
-      const readEl = document.getElementById(`wc-read-${recordId}`);
-      const editEl = document.getElementById(`wc-edit-${recordId}`);
-      const btn    = document.getElementById(`wc-edit-btn-${recordId}`);
-      if (!readEl || !editEl) return;
-      const editing = editEl.style.display !== 'none';
-      readEl.style.display = editing ? 'flex'  : 'none';
-      editEl.style.display = editing ? 'none'  : 'flex';
-      if (btn) btn.textContent = editing ? 'Edit' : 'Cancel';
-    });
-  container.querySelector(`[data-action="wc-cancel-edit"]`)
-    ?.addEventListener('click', () => {
-      const readEl = document.getElementById(`wc-read-${recordId}`);
-      const editEl = document.getElementById(`wc-edit-${recordId}`);
-      const btn    = document.getElementById(`wc-edit-btn-${recordId}`);
-      if (readEl) readEl.style.display = 'flex';
-      if (editEl) editEl.style.display = 'none';
-      if (btn)    btn.textContent = 'Edit';
-    });
+  container.querySelector(`[data-action="wc-edit-task"]`)
+    ?.addEventListener('click', () => _wcOpenCreateForm(recordId, task));
 
-}
-
-async function _wcWirePMMembers(taskId, currentAssigned) {
-  const container = document.getElementById(`wc-members-${taskId}`);
-  if (!container) return;
-  try {
-    const projectId = localStorage.getItem('activeProjectId');
-    const res       = await _wcFetch(
-      `${API}/work-center/team-members?projectId=${encodeURIComponent(projectId)}`
-    );
-    const members = res && res.ok ? (await res.json()).members || [] : [];
-    container.innerHTML = members.length
-      ? members.map(m => {
-          const checked = currentAssigned.some(a => String(a.id) === String(m.id));
-          return `
-            <label style="display:flex;align-items:center;gap:10px;padding:8px;
-              border:1px solid ${checked?'#bfdbfe':'#e5e7eb'};
-              background:${checked?'#eff6ff':'#fff'};
-              border-radius:8px;cursor:pointer;margin-bottom:6px;transition:all .2s;">
-              <input type="checkbox" data-member-id="${escapeHtml(String(m.id))}"
-                data-member-email="${escapeHtml(m.email)}"
-                data-member-name="${escapeHtml(m.title || '')}"
-                data-member-position="${escapeHtml(m.position||'')}"
-                ${checked?'checked':''}
-                style="width:15px;height:15px;accent-color:#007B8A;flex-shrink:0;"/>
-              <div style="flex:1;min-width:0;">
-                <div style="font-size:13px;font-weight:600;color:#1f2937;white-space:nowrap;
-                  overflow:hidden;text-overflow:ellipsis;">${escapeHtml(m.title || m.email)}</div>
-                <div style="font-size:11px;color:#6b7280;">
-                  ${escapeHtml(m.position || 'No position')}${m.title && m.email ? ` · ${escapeHtml(m.email)}` : ''}</div>
-              </div>
-            </label>`;
-        }).join('')
-      : `<p style="font-size:12px;color:#9ca3af;text-align:center;padding:8px 0;">No team members found for your side.</p>`;
-  } catch (err) {
-    container.innerHTML = `<p style="font-size:12px;color:#ef4444;text-align:center;">⚠️ Could not load members.</p>`;
-  }
-}
-
-async function _wcHandleUpdate(taskId, tabKey) {
-  try {
-    const title     = document.getElementById(`wc-ed-title-${taskId}`)?.value.trim();
-    const desc      = document.getElementById(`wc-ed-desc-${taskId}`)?.value.trim();
-    const pkg       = document.getElementById(`wc-ed-pkg-${taskId}`)?.value.trim();
-    const startDate = document.getElementById(`wc-ed-start-${taskId}`)?.value;
-    const endDate   = document.getElementById(`wc-ed-end-${taskId}`)?.value;
-    const priority  = document.getElementById(`wc-ed-priority-${taskId}`)?.value;
-    const markClose = document.getElementById(`wc-ed-close-${taskId}`)?.checked || false;
-    const fileInput = document.getElementById(`wc-ed-file-${taskId}`);
-    const membersEl = document.getElementById(`wc-members-${taskId}`);
-    const locations = Object.fromEntries(['block', 'floor', 'zone', 'grid', 'drawing'].map((key) => [
-      `location_${key}`,
-      document.getElementById(`wc-ed-location-${taskId}-${key}`)?.value.trim() || '',
-    ]));
-
-    if (!title)                 return alert('Title is required.');
-    if (!startDate || !endDate) return alert('Start and end dates are required.');
-
-    const assignedMembers = [];
-    membersEl?.querySelectorAll('input[type="checkbox"]:checked').forEach(cb => {
-      assignedMembers.push({
-        id:       cb.getAttribute('data-member-id'),
-        title:    cb.getAttribute('data-member-name'),
-        email:    cb.getAttribute('data-member-email'),
-        position: cb.getAttribute('data-member-position'),
-      });
-    });
-    if (!assignedMembers.length) return alert('Please assign at least one team member.');
-
-    const status = markClose ? 'closed' : undefined;
-
-    const form = new FormData();
-    form.append('projectId',        localStorage.getItem('activeProjectId'));
-    form.append('title',            title);
-    form.append('description',      desc || '');
-    form.append('work_package',     pkg || '');
-    form.append('start_date',       startDate);
-    form.append('end_date',         endDate);
-    form.append('priority',         priority);
-    form.append('assigned_members', JSON.stringify(assignedMembers));
-    for (const [key, value] of Object.entries(locations)) form.append(key, value);
-    if (status)            form.append('status', status);
-    if (fileInput?.files?.[0]) form.append('linked_file', fileInput.files[0]);
-
-    const res  = await _wcFetch(`${API}/work-center/${taskId}`, { method:'PUT', body:form });
-    if (!res) return;
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || data.message || 'Failed to update task');
-    alert('Task updated successfully.');
-    delete recordsCache['work-center'];
-    loadWCRecords();
-  } catch (err) { alert('Failed to update task: ' + err.message); }
 }
 
 
@@ -21465,14 +21265,18 @@ async function _wcDownloadTaskFile(taskId, fileName) {
 // ███████████████████████████████████████████████████████████████████████
 //  CREATE FORM — gray panel
 // ███████████████████████████████████████████████████████████████████████
-async function _wcOpenCreateForm() {
+async function _wcOpenCreateForm(taskId = null, taskForEdit = null) {
   if (projectLifecycleReadOnly) {
     showProjectLifecycleNotice(projectLifecycleReadOnlyReason);
     return;
   }
   if (window.isCurrentUserLeader !== true) {
-    alert('Only side leaders can create tasks.'); return;
+    alert('Only side leaders can manage tasks.'); return;
   }
+  const editingTask = taskForEdit || (taskId
+    ? (recordsCache['work-center'] || []).find((record) => String(record.id) === String(taskId))
+    : null);
+  if (taskId && !editingTask) { alert('The task could not be loaded for editing.'); return; }
   const projectId = localStorage.getItem('activeProjectId');
   let taskTemplates = [];
   let templateLoadMessage = '';
@@ -21551,13 +21355,13 @@ async function _wcOpenCreateForm() {
   expandGrayPart(`
     <div style="width:100%;height:100%;display:flex;flex-direction:column;overflow:hidden;">
       <div style="padding:16px 20px 12px;border-bottom:1px solid #d1d5db;flex-shrink:0;background:#fff;">
-        <h3 style="margin:0;color:#1f2937;font-size:18px;font-weight:700;">Create Task</h3>
+        <h3 style="margin:0;color:#1f2937;font-size:18px;font-weight:700;">${editingTask ? 'Edit Task' : 'Create Task'}</h3>
         <p style="margin:4px 0 0;font-size:12px;color:#6b7280;">
-          Assign a task to your team. Linked tasks use the activity’s measure and dates; standalone tasks have their own measure.</p>
+            ${editingTask ? 'Update task details in the same form used to create it. Its activity link and progress measure stay unchanged.' : 'Assign a task to your team. Linked tasks use the activity’s measure and dates; standalone tasks have their own measure.'}</p>
       </div>
       <div style="flex:1;overflow-y:auto;padding:16px 20px;display:flex;flex-direction:column;gap:14px;">
 
-        <div>
+        <div style="${editingTask ? 'display:none;' : ''}">
           <h4 style="margin:0 0 8px;font-size:14px;color:#1f2937;">Part of</h4>
           <p style="font-size:12px;color:#6b7280;margin:0 0 8px;">Choose an activity or create a standalone task without an activity link.</p>
           <div style="display:flex;gap:12px;margin-bottom:8px;">
@@ -21609,6 +21413,17 @@ async function _wcOpenCreateForm() {
           <input type="text" id="wc-cr-title" placeholder="e.g. Excavate foundation, Zone B"
             style="width:100%;padding:9px 10px;border:1px solid var(--field-border);border-radius:var(--field-radius);font-size:14px;box-sizing:border-box;"/>
         </div>
+        ${editingTask ? `<div style="padding:9px 10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;font-size:12px;color:#475569;">
+          ${editingTask.activity_title ? `Activity: <strong>${escapeHtml(editingTask.activity_title)}</strong>` : 'Standalone task'} · Measure and task share are unchanged.
+        </div>` : ''}
+        ${editingTask ? `<div>
+          <label style="display:block;font-size:12px;font-weight:600;color:#374151;margin-bottom:6px;">Task location</label>
+          <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;">
+            ${['block','floor','zone','grid','drawing'].map((key) =>
+              `<input id="wc-cr-location-${key}" maxlength="150" value="${escapeHtml(editingTask[`location_${key}`] || '')}" placeholder="${key[0].toUpperCase()+key.slice(1)}"
+                style="width:100%;padding:8px 10px;border:1px solid var(--field-border);border-radius:var(--field-radius);box-sizing:border-box;"/>`).join('')}
+          </div>
+        </div>` : ''}
         <div>
           <label style="display:block;font-size:11px;font-weight:600;color:#6b7280;text-transform:uppercase;letter-spacing:.5px;margin-bottom:5px;">
             Assign team members *
@@ -21655,7 +21470,20 @@ async function _wcOpenCreateForm() {
           <textarea id="wc-cr-desc" placeholder="What should the team know?"
             style="width:100%;min-height:54px;padding:9px 10px;border:1px solid var(--field-border);border-radius:var(--field-radius);font-size:13px;resize:vertical;box-sizing:border-box;"></textarea>
         </div>
-        <details id="wc-cr-more" style="border:1px solid #d1d5db;border-radius:8px;background:#f9fafb;">
+        ${editingTask ? `<div>
+          <label style="display:block;font-size:11px;font-weight:600;color:#6b7280;text-transform:uppercase;letter-spacing:.5px;margin-bottom:5px;">Work package</label>
+          <input type="text" id="wc-cr-work-package" value="${escapeHtml(editingTask.work_package || '')}" style="width:100%;padding:9px 10px;border:1px solid var(--field-border);border-radius:var(--field-radius);font-size:13px;"/>
+        </div>
+        <div style="display:flex;align-items:center;gap:9px;">
+          <input type="checkbox" id="wc-cr-close" ${editingTask.status === 'closed' ? 'checked' : ''}/>
+          <label for="wc-cr-close" style="font-size:13px;color:#374151;">Mark task as closed</label>
+        </div>
+        <div>
+          <label for="wc-cr-linked-file" style="display:block;font-size:12px;font-weight:600;color:#374151;margin-bottom:6px;">Replace task attachment (optional)</label>
+          <input id="wc-cr-linked-file" type="file" style="font-size:12px;color:#374151;"/>
+          ${editingTask.linked_file_name ? `<div style="font-size:11px;color:#6b7280;margin-top:3px;">Current: <strong>${escapeHtml(editingTask.linked_file_name)}</strong></div>` : ''}
+        </div>` : ''}
+        <details id="wc-cr-more" style="${editingTask ? 'display:none;' : 'border:1px solid #d1d5db;border-radius:8px;background:#f9fafb;'}">
           <summary style="cursor:pointer;padding:12px 14px;font-size:13px;font-weight:600;color:#1f2937;">More options<span style="display:block;margin-top:2px;font-size:11px;font-weight:400;color:#6b7280;">Template, location, files, share of activity</span></summary>
           <div style="padding:4px 14px 14px;display:flex;flex-direction:column;gap:14px;">
         <div>
@@ -21667,7 +21495,7 @@ async function _wcOpenCreateForm() {
           ${templateLoadMessage ? `<div style="font-size:11px;color:#b91c1c;margin-top:4px;">${escapeHtml(templateLoadMessage)}</div>` : ''}
         </div>
 
-        <div>
+        <div style="${editingTask ? 'display:none;' : ''}">
           <label style="display:block;font-size:12px;font-weight:600;color:#374151;margin-bottom:6px;">Task location (optional)</label>
           <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;">
             ${['block','floor','zone','grid','drawing'].map((key) =>
@@ -21691,10 +21519,11 @@ async function _wcOpenCreateForm() {
 
       </div>
       <div style="flex-shrink:0;padding:16px 20px;border-top:1px solid #e5e7eb;background:#fff;display:flex;gap:12px;">
+        ${editingTask ? `<button type="button" id="wc-cr-delete" style="padding:12px;font-size:13px;font-weight:700;background:#fff1f2;color:#991b1b;border:1px solid #fecaca;border-radius:8px;cursor:pointer;">Delete</button>` : ''}
         <button type="button" id="wc-cr-save" disabled
           style="flex:1;padding:12px;font-size:14px;font-weight:700;background:#007B8A;
           color:#fff;border:none;border-radius:8px;cursor:pointer;opacity:.6;">
-          Create Task</button>
+          ${editingTask ? 'Save changes' : 'Create Task'}</button>
         <button type="button" onclick="collapseGrayPart()"
           style="flex:1;padding:12px;font-size:14px;font-weight:700;background:#f5f5f5;
           color:#333;border:1px solid #ddd;border-radius:8px;cursor:pointer;">
@@ -22003,7 +21832,25 @@ async function _wcOpenCreateForm() {
   }
 
   const saveBtn = document.getElementById('wc-cr-save');
+  if (editingTask) {
+    const taskStart = document.getElementById('wc-cr-start');
+    const taskEnd = document.getElementById('wc-cr-end');
+    document.getElementById('wc-cr-title').value = editingTask.title || '';
+    document.getElementById('wc-cr-desc').value = editingTask.description || '';
+    if (taskStart) taskStart.value = String(editingTask.start_date || '').slice(0, 10);
+    if (taskEnd) taskEnd.value = String(editingTask.end_date || '').slice(0, 10);
+    document.getElementById('wc-cr-priority').value = editingTask.priority || 'normal';
+    const assignedIds = new Set((Array.isArray(editingTask.assigned_members) ? editingTask.assigned_members : [])
+      .map((member) => String(member.id)));
+    document.querySelectorAll('#wc-cr-members input[data-member-id]').forEach((input) => {
+      input.checked = assignedIds.has(String(input.getAttribute('data-member-id')));
+    });
+    window._wcUpdateMembersLabel?.();
+    if (saveBtn) saveBtn.textContent = 'Save changes';
+  }
   if (saveBtn) { saveBtn.disabled=false; saveBtn.style.opacity='1'; }
+  document.getElementById('wc-cr-delete')?.addEventListener('click', () =>
+    _wcHandleDelete(String(editingTask.id), editingTask._tabKey || 'work-center'));
 
   saveBtn?.addEventListener('click', async () => {
     try {
@@ -22024,6 +21871,49 @@ async function _wcOpenCreateForm() {
       const share = Number(document.getElementById('wc-cr-share')?.value);
       const location = Object.fromEntries(['block','floor','zone','grid','drawing'].map((key) =>
         [key, document.getElementById(`wc-cr-location-${key}`)?.value.trim() || '']));
+
+      if (editingTask) {
+        if (!title) throw new Error('Title is required.');
+        if (!startDate || !endDate) throw new Error('Start and end dates are required.');
+        if (endDate < startDate) throw new Error('The task end date cannot be before its start date.');
+        const assignedMembers = [];
+        document.getElementById('wc-cr-members')
+          ?.querySelectorAll('input[type="checkbox"]:checked')
+          .forEach((cb) => assignedMembers.push({
+            id: cb.getAttribute('data-member-id'),
+            title: cb.getAttribute('data-member-name'),
+            email: cb.getAttribute('data-member-email'),
+            position: cb.getAttribute('data-member-position'),
+          }));
+        if (!assignedMembers.length) throw new Error('Please assign at least one team member.');
+        saveBtn.disabled = true;
+        saveBtn.textContent = 'Saving…';
+        const form = new FormData();
+        form.append('projectId', localStorage.getItem('activeProjectId') || '');
+        form.append('title', title);
+        form.append('description', desc || '');
+        form.append('work_package', document.getElementById('wc-cr-work-package')?.value.trim() || '');
+        form.append('start_date', startDate);
+        form.append('end_date', endDate);
+        form.append('priority', priority);
+        form.append('assigned_members', JSON.stringify(assignedMembers));
+        for (const [key, value] of Object.entries(location)) form.append(`location_${key}`, value);
+        const markClosed = document.getElementById('wc-cr-close')?.checked;
+        if (markClosed || editingTask.status === 'closed') form.append('status', markClosed ? 'closed' : 'ongoing');
+        const file = document.getElementById('wc-cr-linked-file')?.files?.[0];
+        if (file) form.append('linked_file', file);
+        const response = await _wcFetch(`${API}/work-center/${encodeURIComponent(editingTask.id)}`, {
+          method: 'PUT', body: form,
+        });
+        if (!response) throw new Error('Your session could not be refreshed. Please sign in again.');
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(result.error || result.message || 'The task could not be updated.');
+        alert('Task updated successfully.');
+        delete recordsCache['work-center'];
+        collapseGrayPart();
+        loadWCRecords();
+        return;
+      }
 
       if (!title)                 throw new Error('Title is required.');
       if (usePickMode && !activityId) throw new Error('Choose an activity or select “No activity (standalone)”.');
@@ -22133,7 +22023,7 @@ async function _wcOpenCreateForm() {
     } catch (err) {
       alert('Error: ' + err.message);
         const sb = document.getElementById('wc-cr-save');
-        if (sb) { sb.disabled=false; sb.textContent='Create Task'; }
+        if (sb) { sb.disabled=false; sb.textContent=editingTask ? 'Save changes' : 'Create Task'; }
     }
   });
 
@@ -24033,7 +23923,7 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
       <summary><span class="pe-label">Files${filesCount ? ` <span class="detail-tab-count">${filesCount}</span>` : ''}</span><span class="pe-fold-hint" aria-hidden="true"></span></summary>
       <div style="margin-top:12px;">${attachmentPanel.replace('<section class="pe-panel">', '<section>')}</div>
     </details>`;
-  const deleteRow = (card.can_delete_activity && !card.report) ? `
+  const deleteRow = (card.can_delete_activity && !card.report && !card.can_edit_activity) ? `
     <div style="margin-top:14px;text-align:right;"><button type="button" data-pe-delete-activity
       style="min-height:44px;padding:8px 12px;border:1px solid #fecaca;border-radius:7px;background:#fff;color:#b91c1c;cursor:pointer;">Delete activity</button></div>` : '';
   const panes = {
@@ -24900,7 +24790,7 @@ async function _pe2Fetch(path) {
   return null;
 }
 
-async function _peOpenAddForm() {
+async function _peOpenAddForm(activityId = null) {
   if (projectLifecycleReadOnly) { showProjectLifecycleNotice(projectLifecycleReadOnlyReason); return; }
   if (!isWCLeader(window.currentUserRole)) { alert('Only side leaders can add activities.'); return; }
   const projectId = typeof ensureActiveProjectId === 'function' ? await ensureActiveProjectId() : localStorage.getItem('activeProjectId');
@@ -24909,10 +24799,60 @@ async function _peOpenAddForm() {
     _pe2Fetch(`/project-milestones?projectId=${encodeURIComponent(projectId)}`),
     _pe2Fetch(`/work-center/team-members?projectId=${encodeURIComponent(projectId)}`),
   ]);
+  let editingActivity = null;
+  if (activityId) {
+    let cardResponse;
+    try {
+      cardResponse = await _wcFetch(`${API}/planning-execution/${encodeURIComponent(activityId)}/activity-card?projectId=${encodeURIComponent(projectId)}`);
+    } catch (error) {
+      console.error('Load activity for editing error:', error);
+      alert(error.message || 'The activity could not be loaded for editing.');
+      return;
+    }
+    if (!cardResponse) { alert('Your session could not be refreshed. Please sign in again.'); return; }
+    const card = await cardResponse.json().catch(() => ({}));
+    if (!cardResponse.ok) { alert(card.error || 'The activity could not be loaded for editing.'); return; }
+    if (!card.can_edit_activity) { alert('You cannot edit this activity.'); return; }
+    editingActivity = card;
+  }
   _pe2 = { projectId, type: _pe2DefaultType(), milestones: (ms && ms.milestones) || [], members: (tm && tm.members) || [],
-           tasks: [_pe2NewTask()], weightsEdited: false, files: [] };
+           tasks: [_pe2NewTask()], weightsEdited: false, files: [], editingActivity };
+  if (editingActivity) _pe2.type = editingActivity.activity.activity_type || 'percentage';
   expandGrayPart(_pe2FormHtml());
   _pe2Wire();
+  if (editingActivity) {
+    const activity = editingActivity.activity;
+    document.getElementById('pe2-title').value = activity.title || '';
+    document.getElementById('pe2-desc').value = activity.description || '';
+    document.getElementById('pe2-start').value = String(activity.start_date || '').slice(0, 10);
+    document.getElementById('pe2-end').value = String(activity.end_date || '').slice(0, 10);
+    document.getElementById('pe2-type').value = _pe2.type;
+    document.getElementById('pe2-qty').value = activity.planned_quantity ?? '';
+    const unit = document.getElementById('pe2-unit');
+    if (unit) {
+      if (unit.tagName === 'SELECT' && activity.unit &&
+          !Array.from(unit.options).some((option) => option.value === activity.unit)) {
+        const option = document.createElement('option');
+        option.value = activity.unit;
+        option.textContent = activity.unit;
+        unit.add(option);
+      }
+      unit.value = activity.unit || '';
+    }
+    document.getElementById('pe2-donewhen').value = activity.done_when || '';
+    const resourceRows = document.getElementById('pe2-resource-rows');
+    resourceRows.innerHTML = (editingActivity.planned_resources || []).filter((resource) => resource.task_id == null)
+      .map((resource) => _pe2ResourceRowHtml(resource)).join('');
+    for (const input of resourceRows.querySelectorAll('input,select,button')) input.disabled = false;
+    const milestone = activity.baseline_milestone_id
+      ? `Schedule milestone: ${activity.baseline_milestone_title || activity.milestone_name || 'Linked milestone'}`
+      : activity.additional_milestone_id
+        ? `Additional milestone: ${activity.additional_milestone_title || activity.milestone_name || 'Linked milestone'}`
+        : 'No linked milestone';
+    const milestoneNote = document.getElementById('pe2-milestone-note');
+    if (milestoneNote) milestoneNote.textContent = milestone;
+    document.getElementById('pe2-save').textContent = 'Save changes';
+  }
 }
 window.openPlanningExecutionForm = _peOpenAddForm;
 window._peOpenForm = _peOpenAddForm;
@@ -24928,12 +24868,12 @@ function _pe2FormHtml() {
   return `
   <div style="width:100%;height:100%;display:flex;flex-direction:column;overflow:hidden;">
     <div style="padding:16px 20px 12px;border-bottom:2px solid #007B8A;flex-shrink:0;background:#fff;">
-      <h3 style="margin:0;color:#1f2937;font-size:18px;font-weight:700;">Add Activity</h3>
-      <p style="margin:4px 0 0;font-size:12px;color:#6b7280;">Set the activity plan, then divide the work into tasks for your team. The details entered here are included in the activity record.</p>
+      <h3 style="margin:0;color:#1f2937;font-size:18px;font-weight:700;">${_pe2.editingActivity ? 'Edit Activity' : 'Add Activity'}</h3>
+      <p style="margin:4px 0 0;font-size:12px;color:#6b7280;">${_pe2.editingActivity ? 'Update the activity plan. Its milestone link and task breakdown are kept unchanged.' : 'Set the activity plan, then divide the work into tasks for your team. The details entered here are included in the activity record.'}</p>
     </div>
     <div id="pe2-body" style="flex:1;overflow-y:auto;padding:16px 20px;display:flex;flex-direction:column;gap:14px;">
 
-      <div>
+      <div style="${_pe2.editingActivity ? 'display:none;' : ''}">
         <h4 style="margin:0 0 8px;font-size:14px;color:#1f2937;">1. Milestone and activity dates</h4>
         <p style="font-size:12px;color:#6b7280;margin:0 0 8px;">Choose a schedule milestone first. You can also create an activity without a milestone.</p>
         <label style="${_peLabelStyle()}">Schedule milestone</label>
@@ -24944,6 +24884,7 @@ function _pe2FormHtml() {
         </select>
         <p id="pe2-milestone-note" style="font-size:11px;color:#6b7280;margin:4px 0 0;min-height:14px;"></p>
       </div>
+      ${_pe2.editingActivity ? `<div style="padding:10px 12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;font-size:12px;color:#475569;">${escapeHtml(_pe2.editingActivity.activity.milestone_name ? `Linked to ${_pe2.editingActivity.activity.milestone_name}.` : 'This activity has no linked milestone.')} The task breakdown stays unchanged when you save.</div>` : ''}
 
       <div>
         <h4 style="margin:0 0 8px;font-size:14px;color:#1f2937;">2. Activity details</h4>
@@ -24961,6 +24902,7 @@ function _pe2FormHtml() {
 
       <div>
         <h4 style="margin:0 0 8px;font-size:14px;color:#1f2937;">3. How will progress be measured?</h4>
+        ${_pe2.editingActivity ? '<p style="font-size:11px;color:#6b7280;margin:0 0 8px;">The measure, amount, and unit can only change before reports or execution entries exist.</p>' : ''}
         <label style="${_peLabelStyle()}">How is progress measured? *</label>
         <select id="pe2-type" style="${_peInputStyle()}">
           ${Object.entries(PE2_TYPES).map(([k, t]) => `<option value="${k}"${k === _pe2.type ? ' selected' : ''}>${t.label}</option>`).join('')}
@@ -24984,13 +24926,13 @@ function _pe2FormHtml() {
         <button type="button" id="pe2-add-resource" style="margin-top:8px;padding:6px 10px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer;">+ Add planned resource</button>
       </div>
 
-      <div>
+      <div style="${_pe2.editingActivity ? 'display:none;' : ''}">
         <label style="${_peLabelStyle()}">Attachments (optional)</label>
         <input id="pe2-attachments" type="file" multiple style="font-size:13px;color:#374151;"/>
         <div id="pe2-files" style="margin-top:6px;"></div>
       </div>
 
-      <div style="border-top:1px solid #e5e7eb;padding-top:12px;">
+      <div style="${_pe2.editingActivity ? 'display:none;' : 'border-top:1px solid #e5e7eb;padding-top:12px;'}">
         <div style="display:flex;align-items:center;justify-content:space-between;">
           <h4 style="margin:0;font-size:14px;color:#1f2937;">4. Task sheet</h4>
           <span id="pe2-total" style="font-size:12px;font-weight:600;"></span>
@@ -25004,7 +24946,8 @@ function _pe2FormHtml() {
       </div>
     </div>
     <div style="flex-shrink:0;padding:16px 20px;border-top:1px solid #e5e7eb;background:#fff;display:flex;gap:12px;">
-      <button type="button" id="pe2-save" style="flex:1;padding:12px;font-size:14px;font-weight:700;background:#007B8A;color:#fff;border:none;border-radius:8px;cursor:pointer;">Create activity</button>
+      ${_pe2.editingActivity?.can_delete_activity ? `<button type="button" id="pe2-delete" style="padding:12px;font-size:13px;font-weight:700;background:#fff1f2;color:#991b1b;border:1px solid #fecaca;border-radius:8px;cursor:pointer;">Delete</button>` : ''}
+      <button type="button" id="pe2-save" style="flex:1;padding:12px;font-size:14px;font-weight:700;background:#007B8A;color:#fff;border:none;border-radius:8px;cursor:pointer;">${_pe2.editingActivity ? 'Save changes' : 'Create activity'}</button>
       <button type="button" onclick="collapseGrayPart()" style="flex:1;padding:12px;font-size:14px;font-weight:700;background:#f5f5f5;color:#333;border:1px solid #ddd;border-radius:8px;cursor:pointer;">Cancel</button>
     </div>
   </div>`;
@@ -25174,7 +25117,7 @@ function _pe2ApplyDateBounds() {
 const PE2_MAX_FILES = 20;
 
 function _pe2ResourceRowHtml(resource = {}) {
-  return `<div data-pe2-resource-row style="display:grid;grid-template-columns:1fr 1.4fr .8fr .8fr .8fr auto;gap:6px;align-items:center;">
+  return `<div data-pe2-resource-row data-resource-id="${escapeHtml(resource.id ?? '')}" style="display:grid;grid-template-columns:1fr 1.4fr .8fr .8fr .8fr auto;gap:6px;align-items:center;">
     <select data-pe2-resource-type aria-label="Resource type" style="padding:7px;border:1px solid #d1d5db;border-radius:6px;">
       ${['manpower','equipment','material'].map((type) => `<option value="${type}"${resource.type === type ? ' selected' : ''}>${type[0].toUpperCase()}${type.slice(1)}</option>`).join('')}
     </select>
@@ -25188,6 +25131,7 @@ function _pe2ResourceRowHtml(resource = {}) {
 
 function _pe2ReadResources(container, selectors) {
   return [...container.querySelectorAll(selectors.row)].map((row) => ({
+    ...(row.dataset.resourceId ? { id: Number(row.dataset.resourceId) } : {}),
     type: row.querySelector(selectors.type)?.value || '',
     name: row.querySelector(selectors.name)?.value.trim() || '',
     planned_quantity: row.querySelector(selectors.quantity)?.value || '',
@@ -25317,6 +25261,14 @@ function _pe2Wire() {
   });
 
   $('pe2-save').addEventListener('click', () => _pe2Submit(false));
+  $('pe2-delete')?.addEventListener('click', async () => {
+    try {
+      await _peDeleteActivityWithPreview(_pe2.editingActivity.activity.id, _pe2.editingActivity.activity);
+      collapseGrayPart();
+    } catch (error) {
+      alert(error.message || 'The activity could not be deleted.');
+    }
+  });
 }
 
 // ── submit ───────────────────────────────────────────────────────────────────
@@ -25325,6 +25277,11 @@ function _pe2Problem() {
   if (!v('pe2-title')) return 'Activity title is required.';
   if (!v('pe2-start') || !v('pe2-end')) return 'Start and end dates are required.';
   if (v('pe2-end') < v('pe2-start')) return 'The end date cannot be before the start date.';
+  if (_pe2.editingActivity) {
+    if (_pe2Measured() && (!(Number(v('pe2-qty')) > 0) || !v('pe2-unit')))
+      return 'The existing planned amount and unit are required.';
+    return null;
+  }
   const selected = document.getElementById('pe2-milestone')?.value || '';
   const milestone = _pe2.milestones.find((m) => `${m.kind === 'baseline' ? 'b' : 'a'}:${m.id}` === selected);
   if (milestone?.planned_start && v('pe2-start') < String(milestone.planned_start).slice(0, 10)) return 'The activity cannot start before the milestone.';
@@ -25389,7 +25346,12 @@ async function _pe2Submit(confirmReplace) {
     const problem = _pe2Problem();
     if (problem) return alert(problem);
     if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
-    const res = await _wcFetch(`${API}/planning-execution/create-with-tasks`, { method: 'POST', body: _pe2Payload(confirmReplace) });
+    const editing = _pe2.editingActivity;
+    const res = await _wcFetch(
+      editing
+        ? `${API}/planning-execution/${encodeURIComponent(editing.activity.id)}/plan`
+        : `${API}/planning-execution/create-with-tasks`,
+      { method: editing ? 'PUT' : 'POST', body: _pe2Payload(confirmReplace) });
     const data = await res.json().catch(() => ({}));
     if (res.status === 409 && data.code === 'CONFIRM_REPLACE_MANUAL') {
       const unit = data.unit ? ` ${data.unit}` : '';
@@ -25398,13 +25360,13 @@ async function _pe2Submit(confirmReplace) {
         `${data.quantity ? ` (${data.typed_executed} of ${data.quantity}${unit})` : ''}.\n\n` +
         `Linking replaces it with progress from activities, which starts at ${data.will_become}% until the consultant certifies work. ` +
         `The typed entries are kept as history.\n\nContinue?`);
-      if (btn) { btn.disabled = false; btn.textContent = 'Create activity'; }
+      if (btn) { btn.disabled = false; btn.textContent = editing ? 'Save changes' : 'Create activity'; }
       if (yes) return _pe2Submit(true);
       return;
     }
     if (!res.ok) throw new Error(data.error || data.message || `HTTP ${res.status}`);
     const n = (data.tasks || []).length;
-    alert(`Activity created${n ? ` with ${n} task${n > 1 ? 's' : ''}` : ''}.`);
+    alert(editing ? 'Activity plan updated.' : `Activity created${n ? ` with ${n} task${n > 1 ? 's' : ''}` : ''}.`);
     delete recordsCache['planning-execution'];
     delete recordsCache['work-center'];
     collapseGrayPart();
@@ -25412,7 +25374,7 @@ async function _pe2Submit(confirmReplace) {
   } catch (err) {
     console.error('Create activity error:', err);
     alert('Failed to save: ' + err.message);
-    if (btn) { btn.disabled = false; btn.textContent = 'Create activity'; }
+    if (btn) { btn.disabled = false; btn.textContent = _pe2.editingActivity ? 'Save changes' : 'Create activity'; }
   }
 }
 
@@ -28629,53 +28591,6 @@ async function createStampArtworkCanvas(draft, stampType = 'APPROVED', targetWid
     </section>`;
   }
 
-  function activityEditHtml(activity, plannedResources = []) {
-    const date = (value) => esc(String(value || '').slice(0, 10));
-    const milestoneStart = activity.baseline_milestone_start || activity.additional_milestone_start || '';
-    const milestoneEnd = activity.baseline_milestone_end || activity.additional_milestone_end || '';
-    const input = (label, name, value = '', type = 'text', bounds = '') => `<label>${label}<input name="${name}" type="${type}" value="${esc(value)}" style="${inputStyle}"${bounds}${['title', 'start_date', 'end_date'].includes(name) ? ' required' : ''}></label>`;
-    const measured = ['quantity', 'count'].includes(activity.activity_type);
-    const activityResources = (plannedResources || []).filter((resource) => resource.task_id == null);
-    const resourceRows = activityResources.map((resource) => `<div data-wf-resource-row data-resource-id="${esc(resource.id)}"
-      style="display:grid;grid-template-columns:1fr 1.4fr .8fr .8fr .8fr auto;gap:6px;align-items:center;margin-top:7px;">
-      <select data-wf-resource-type aria-label="Resource type" style="${inputStyle}">
-        ${['manpower','equipment','material'].map((type) => `<option value="${type}"${resource.type === type ? ' selected' : ''}>${type[0].toUpperCase()}${type.slice(1)}</option>`).join('')}
-      </select>
-      <input data-wf-resource-name aria-label="Resource name" value="${esc(resource.name || '')}" placeholder="Resource name" style="${inputStyle}">
-      <input data-wf-resource-quantity aria-label="Planned quantity" type="number" min="0" step="any" value="${esc(resource.planned_quantity ?? '')}" placeholder="Quantity" style="${inputStyle}">
-      <input data-wf-resource-unit aria-label="Unit" value="${esc(resource.unit || '')}" placeholder="Unit" style="${inputStyle}">
-      <input data-wf-resource-hours aria-label="Planned hours" type="number" min="0" step="any" value="${esc(resource.planned_hours ?? '')}" placeholder="Hours" style="${inputStyle}">
-      <button type="button" data-wf-resource-remove aria-label="Remove resource">×</button>
-    </div>`).join('');
-    return `<details data-wf-edit-plan style="${panelStyle};margin-top:12px;">
-      <summary style="cursor:pointer;font-weight:700;">Edit activity plan</summary>
-      <form data-wf-edit-form>
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:9px;margin-top:10px;">
-        ${input('Title', 'title', activity.title)}
-        ${input('Start date', 'start_date', date(activity.start_date), 'date', `${milestoneStart ? ` min="${esc(date(milestoneStart))}"` : ''}${milestoneEnd ? ` max="${esc(date(milestoneEnd))}"` : ''}`)}
-        ${input('End date', 'end_date', date(activity.end_date), 'date', `${milestoneStart ? ` min="${esc(date(milestoneStart))}"` : ''}${milestoneEnd ? ` max="${esc(date(milestoneEnd))}"` : ''}`)}
-        <label>Activity type<select name="activity_type" style="${inputStyle}">
-          ${['quantity', 'count', 'stages', 'percentage'].map((type) => `<option value="${type}"${activity.activity_type === type ? ' selected' : ''}>${type[0].toUpperCase()}${type.slice(1)}</option>`).join('')}
-        </select></label>
-        <label>Planned quantity<input name="planned_quantity" type="number" min="0.001" step="any" value="${esc(activity.planned_quantity ?? '')}" style="${inputStyle}"${measured ? ' required' : ''}></label>
-        ${input('Unit', 'unit', activity.unit || '')}
-        ${input('Done when', 'done_when', activity.done_when || '')}
-        <label style="grid-column:1/-1;">Description<textarea name="description" rows="2" style="${inputStyle}">${esc(activity.description || '')}</textarea></label>
-      </div>
-      <div style="margin-top:10px;">
-        <strong style="font-size:12px;">Planned resources (optional)</strong>
-        <p style="font-size:11px;color:#64748b;margin:4px 0 8px;">These quantities are compared with resources used in approved task reports.</p>
-        <div data-wf-resource-rows>${resourceRows}</div>
-        <button type="button" data-wf-resource-add style="margin-top:7px;">+ Add planned resource</button>
-      </div>
-      <p data-wf-edit-error style="color:#b91c1c;font-size:12px;margin:6px 0;"></p>
-      <button type="button" data-wf-save-plan style="margin-top:8px;">Save activity plan</button>
-      <p style="font-size:11px;color:#6b7280;">Activity type is locked after reports or execution entries exist. Quantity task targets are recalculated using their existing task shares.</p>
-      </form>
-    </details>`;
-  }
-  window._peActivityEditHtml = activityEditHtml;
-
   async function responseData(response) {
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || data.message || `Request failed (HTTP ${response.status}).`);
@@ -28686,9 +28601,9 @@ async function createStampArtworkCanvas(draft, stampType = 'APPROVED', targetWid
     const html = typeof originalActivityHtml === 'function'
       ? originalActivityHtml(card, verificationData, selectedTab)
       : activityBaseHtml(card);
-    if (!card?.can_edit_activity || typeof originalActivityHtml !== 'function') return html;
+    if (!card?.can_edit_activity) return html;
     return html.replace(/<div data-pe-pane="overview"[^>]*>/,
-      openingTag => `${openingTag}${activityEditHtml(card.activity, card.planned_resources || [])}`);
+      openingTag => `${openingTag}<button type="button" data-wf-open-edit style="margin-bottom:10px;">Edit activity</button>`);
   };
 
   window._peUpdateStatusBadge = function (activity, entries) {
@@ -28708,24 +28623,7 @@ async function createStampArtworkCanvas(draft, stampType = 'APPROVED', targetWid
     if (typeof originalActivityWire === 'function')
       originalActivityWire(recordId, card, cachedRecord, verificationData);
     const detail = document.getElementById(`pe-detail-inner-${recordId}`);
-    detail?.querySelector('[data-wf-save-plan]')?.addEventListener('click', () => saveActivityPlan(recordId, detail));
-    detail?.querySelector('[data-wf-resource-rows]')?.addEventListener('click', (event) => {
-      if (event.target.closest('[data-wf-resource-remove]')) event.target.closest('[data-wf-resource-row]')?.remove();
-    });
-    detail?.querySelector('[data-wf-resource-add]')?.addEventListener('click', () => {
-      const rows = detail.querySelector('[data-wf-resource-rows]');
-      rows?.insertAdjacentHTML('beforeend', `<div data-wf-resource-row data-resource-id=""
-        style="display:grid;grid-template-columns:1fr 1.4fr .8fr .8fr .8fr auto;gap:6px;align-items:center;margin-top:7px;">
-        <select data-wf-resource-type aria-label="Resource type" style="${inputStyle}">
-          <option value="manpower">Manpower</option><option value="equipment">Equipment</option><option value="material">Material</option>
-        </select>
-        <input data-wf-resource-name aria-label="Resource name" placeholder="Resource name" style="${inputStyle}">
-        <input data-wf-resource-quantity aria-label="Planned quantity" type="number" min="0" step="any" placeholder="Quantity" style="${inputStyle}">
-        <input data-wf-resource-unit aria-label="Unit" placeholder="Unit" style="${inputStyle}">
-        <input data-wf-resource-hours aria-label="Planned hours" type="number" min="0" step="any" placeholder="Hours" style="${inputStyle}">
-        <button type="button" data-wf-resource-remove aria-label="Remove resource">×</button>
-      </div>`);
-    });
+    detail?.querySelector('[data-wf-open-edit]')?.addEventListener('click', () => _peOpenAddForm(recordId));
   };
 
   if (typeof originalRenderPEShell === 'function') {
@@ -28877,43 +28775,6 @@ async function createStampArtworkCanvas(draft, stampType = 'APPROVED', targetWid
         formContainer.innerHTML = `<p style="color:#b91c1c;">Could not load the add-task form: ${esc(error.message)}</p>`;
       }
     });
-  }
-
-  async function saveActivityPlan(activityId, container) {
-    const formElement = container.querySelector('[data-wf-edit-plan]');
-    const form = new FormData();
-    const projectId = await ensureActiveProjectId();
-    if (!projectId) return showErrorIn(formElement, 'Select a project before saving.');
-    const data = Object.fromEntries(new FormData(formElement.querySelector('[data-wf-edit-form]')).entries());
-    if (!String(data.title || '').trim()) return showErrorIn(formElement, 'Activity title is required.');
-    if (!data.start_date || !data.end_date || data.end_date < data.start_date)
-      return showErrorIn(formElement, 'Enter valid dates with the end date on or after the start date.');
-    if (['quantity', 'count'].includes(data.activity_type) && (!(Number(data.planned_quantity) > 0) || !String(data.unit || '').trim()))
-      return showErrorIn(formElement, 'Quantity and count activities need a planned amount above zero and a unit.');
-    const resourceRows = [...formElement.querySelectorAll('[data-wf-resource-row]')].map((row) => ({
-      id: row.dataset.resourceId || null,
-      type: row.querySelector('[data-wf-resource-type]').value,
-      name: row.querySelector('[data-wf-resource-name]').value.trim(),
-      planned_quantity: row.querySelector('[data-wf-resource-quantity]').value,
-      unit: row.querySelector('[data-wf-resource-unit]').value.trim(),
-      planned_hours: row.querySelector('[data-wf-resource-hours]').value,
-    }));
-    if (resourceRows.some((row) => !row.name && (row.planned_quantity || row.unit || row.planned_hours)))
-      return showErrorIn(formElement, 'Give each planned resource a name, or remove the empty row.');
-    form.append('projectId', projectId);
-    for (const [key, value] of Object.entries(data)) form.append(key, value);
-    form.append('planned_resources', JSON.stringify(resourceRows.filter((row) => row.name)));
-    try {
-      await responseData(await _wcFetch(`${API}/planning-execution/${encodeURIComponent(activityId)}/plan`, { method: 'PUT', body: form }));
-      alert('Activity plan updated.');
-      delete recordsCache['planning-execution'];
-      await loadPERecords();
-    } catch (error) { showErrorIn(formElement, error.message); }
-  }
-
-  function showErrorIn(form, message) {
-    const target = form?.querySelector('[data-wf-edit-error]');
-    if (target) target.textContent = message;
   }
 
   async function loadActivityWorkflow(activityId, card) {
