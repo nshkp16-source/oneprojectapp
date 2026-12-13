@@ -4561,9 +4561,20 @@ const OPA_FR = Object.assign(Object.create(null), {
   "EXT": "PROL.",
   "Progress is driven by linked activities.": "La progression est déterminée par les activités liées.",
   "Typed milestone entries are disabled. The value shown here follows consultant-certified activity progress.": "La saisie manuelle des jalons est désactivée. La valeur affichée suit la progression des activités certifiée par le consultant.",
-  "Milestone progress is recorded by the consultant on this project.": "La progression des jalons est enregistrée par le consultant sur ce projet.",
-  "Contractor progress is recorded through linked activities.": "La progression de l'entrepreneur est enregistrée via les activités liées.",
-  "Ask consultant to record progress": "Demander au consultant d'enregistrer la progression",
+  "Contractor entry requires consultant permission.": "La saisie par l'entrepreneur nécessite l'autorisation du consultant.",
+  "Request progress-entry permission": "Demander l'autorisation de saisir la progression",
+  "Contractor progress permission request": "Demande d'autorisation de saisie de progression de l'entrepreneur",
+  "Waiting for your decision.": "En attente de votre décision.",
+  "Request note:": "Note de la demande :",
+  "Decision note:": "Note de décision :",
+  "Optional decision note": "Note de décision facultative",
+  "Change decision:": "Modifier la décision :",
+  "Permission granted for this milestone": "Autorisation accordée pour ce jalon",
+  "Permission granted for eligible remaining project milestones": "Autorisation accordée pour les jalons restants admissibles du projet",
+  "Permission request declined": "Demande d'autorisation refusée",
+  "Allow this milestone": "Autoriser ce jalon",
+  "Allow all remaining milestones": "Autoriser tous les jalons restants",
+  "Reject / revoke": "Refuser / révoquer",
   "Daily Progress Entry": "Saisie de progression quotidienne",
   "Remaining:": "Restant :",
   "Remarks / Notes": "Remarques / Notes",
@@ -6327,7 +6338,9 @@ Object.assign(OPA_FR, {
   "Enter a temporary value from 0 to": "Saisissez une valeur temporaire de 0 à", "Reason for the temporary value:": "Motif de la valeur temporaire :",
   "Unable to set the temporary value:": "Impossible de définir la valeur temporaire :", "Unable to withdraw the temporary value:": "Impossible de retirer la valeur temporaire :",
   "Unable to complete the milestone:": "Impossible de terminer le jalon :", "Could not load certified activity progress:": "Impossible de charger l'avancement certifié de l'activité :",
-  "Optional note for the consultant:": "Note facultative pour le consultant :", "Unable to request consultant progress:": "Impossible de demander l'avancement au consultant :",
+  "Optional note for the consultant about this progress-entry permission request:": "Note facultative au consultant concernant cette demande d'autorisation de saisie d'avancement :",
+  "Unable to request consultant progress:": "Impossible de demander l'avancement au consultant :",
+  "Unable to update progress permission:": "Impossible de modifier l'autorisation de saisie d'avancement :",
   "Failed to reopen milestone.": "Échec de la réouverture du jalon.", "Failed to edit progress entry.": "Échec de la modification de la saisie d'avancement.",
   "Failed to delete progress entry.": "Échec de la suppression de la saisie d'avancement.", "Failed to upload photo(s):": "Échec du téléversement des photos :",
   "Uploading": "Téléversement",
@@ -10711,6 +10724,7 @@ function openActualProgressPage(savedSchedule) {
   let msList   = pms.map(ms => ({ ...ms }));
   const firstActiveMilestone = msList.find(ms => ms.activity_status !== 'completed');
   let activeId = firstActiveMilestone ? String(firstActiveMilestone.id) : (msList.length ? String(msList[0].id) : null);
+  let activeSourceTable = firstActiveMilestone?._sourceTable || msList[0]?._sourceTable || null;
   let expandedMsId = null; // accordion state on short viewports — null = all collapsed
   let _renderToken = 0;
 
@@ -10810,8 +10824,9 @@ function openActualProgressPage(savedSchedule) {
         : ms.activity_status === 'in_progress' ? 'Active' : 'Pending';
       const isExpanded = isShortViewport() && String(ms.id) === expandedMsId;
       return `
-      <div class="p3ms ${String(ms.id) === activeId ? 'active' : ''} ${isExpanded ? 'expanded' : ''}"
+      <div class="p3ms ${String(ms.id) === activeId && ms._sourceTable === activeSourceTable ? 'active' : ''} ${isExpanded ? 'expanded' : ''}"
            data-id="${ms.id}"
+           data-kind="${ms._sourceTable === 'additional_milestones' ? 'additional' : 'baseline'}"
            style="${isPostExt ? 'border-left:3px solid var(--c-ext);' : ''}">
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:3px;">
           <div style="font-size:12px;font-weight:600;color:var(--c-text);white-space:nowrap;
@@ -10831,27 +10846,30 @@ function openActualProgressPage(savedSchedule) {
     }).join('');
     el.querySelectorAll('.p3ms').forEach(item => {
       item.addEventListener('click', () => {
-        if (isShortViewport()) toggleMsAccordion(item.dataset.id);
-        else openMilestone(item.dataset.id);
+        if (isShortViewport()) toggleMsAccordion(item.dataset.id, item.dataset.kind);
+        else openMilestone(item.dataset.id, item.dataset.kind);
       });
     });
   }
 
-  function selectMs(id) {
+  function selectMs(id, kind = null) {
     const idStr = String(id);
-    activeId = idStr;
-    const ms = msList.find(m => String(m.id) === idStr);
+    const sourceTable = kind === 'additional' ? 'additional_milestones' : kind === 'baseline' ? 'milestones' : null;
+    const ms = msList.find(m => String(m.id) === idStr && (!sourceTable || m._sourceTable === sourceTable));
     if (!ms) return;
+    activeId = idStr;
+    activeSourceTable = ms._sourceTable;
     renderList(); renderDetail(ms); updateSummary(ms);
   }
 
   // ── Phones / small tablets: a tapped milestone (list row OR Gantt row) opens on its own
   // screen — progress entry + progress log — with a Back bar. Wide screens keep the
   // side-by-side list + detail and simply scroll the detail into view.
-  function openMilestone(id) {
-    selectMs(id);
+  function openMilestone(id, kind = null) {
+    selectMs(id, kind);
     if (typeof isCompactLayout === 'function' && isCompactLayout()) {
-      const ms = msList.find(m => String(m.id) === String(id));
+      const sourceTable = kind === 'additional' ? 'additional_milestones' : kind === 'baseline' ? 'milestones' : null;
+      const ms = msList.find(m => String(m.id) === String(id) && (!sourceTable || m._sourceTable === sourceTable));
       const nm = _el('p3MsBarName'); if (nm) nm.textContent = ms ? (ms.title || 'Untitled') : '';
       _el('p3root')?.classList.add('ms-open');
       const sb = document.getElementById('mobScheduleBody'); if (sb) sb.scrollTop = 0;
@@ -10859,6 +10877,13 @@ function openActualProgressPage(savedSchedule) {
       _el('p3Scroll')?.scrollTo?.({ top: 0, behavior: 'smooth' });
     }
   }
+  window._openScheduleMilestoneByKind = (kind, id) => {
+    const sourceTable = kind === 'additional' ? 'additional_milestones' : 'milestones';
+    const exists = msList.some(m => String(m.id) === String(id) && m._sourceTable === sourceTable);
+    if (!exists) return false;
+    openMilestone(id, kind);
+    return true;
+  };
   function closeMilestone() {
     const root = _el('p3root'); if (!root) return;
     root.classList.remove('ms-open');
@@ -10869,11 +10894,13 @@ function openActualProgressPage(savedSchedule) {
   // in place instead of showing list+detail side by side. Only one
   // #p3Detail node exists, so only one row can be expanded at a time —
   // expanding a new one collapses whatever was open before it. ──
-  function toggleMsAccordion(id) {
+  function toggleMsAccordion(id, kind = null) {
     const idStr = String(id);
-    const ms = msList.find(m => String(m.id) === idStr);
+    const sourceTable = kind === 'additional' ? 'additional_milestones' : kind === 'baseline' ? 'milestones' : null;
+    const ms = msList.find(m => String(m.id) === idStr && (!sourceTable || m._sourceTable === sourceTable));
     if (!ms) return;
     activeId = idStr;
+    activeSourceTable = ms._sourceTable;
     if (expandedMsId === idStr) {
       expandedMsId = null;     // tap again on the open row → collapse
       renderList();
@@ -10897,21 +10924,61 @@ function openActualProgressPage(savedSchedule) {
         <div style="margin-top:6px;">Typed milestone entries are disabled. The value shown here follows consultant-certified activity progress.</div>
       </div></div>`;
     }
+    const role = AppState.user?.role || window.currentUserRole;
+    const request = ms.consultantProgressRequest;
+    const isConsultantLeader = wcSide(role) === 'Consultant' && isWCLeader(role);
+    const decisionLabels = {
+      grant_milestone: 'Permission granted for this milestone',
+      grant_project: 'Permission granted for eligible remaining project milestones',
+      rejected: 'Permission request declined',
+    };
+    const decisionPanel = isConsultantLeader && request
+      ? `<div class="sc-card" style="order:4;padding:16px 20px;">
+          <strong style="color:var(--c-text);">Contractor progress permission request</strong>
+          <div style="margin-top:6px;color:var(--c-muted);font-size:12px;">
+            ${request.status === 'open' ? 'Waiting for your decision.' : escapeHtml(decisionLabels[request.decision] || 'Request closed.')}
+            ${request.note ? `<div style="margin-top:5px;">Request note: ${escapeHtml(request.note)}</div>` : ''}
+            ${request.decision_note ? `<div style="margin-top:5px;">Decision note: ${escapeHtml(request.decision_note)}</div>` : ''}
+          </div>
+          ${AppState.canWrite ? `<textarea data-p3-progress-decision-note maxlength="500" placeholder="Optional decision note" style="display:block;width:100%;margin-top:10px;min-height:48px;"></textarea>
+            ${request.decision ? '<div style="margin-top:8px;font-size:12px;font-weight:600;">Change decision:</div>' : ''}
+            <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;">
+              <button type="button" class="sc-btn sc-btn-primary" data-p3-progress-decision="grant_milestone" ${completed ? 'disabled' : ''}>Allow this milestone</button>
+              <button type="button" class="sc-btn sc-btn-primary" data-p3-progress-decision="grant_project" ${completed ? 'disabled' : ''}>Allow all remaining milestones</button>
+              <button type="button" class="sc-btn sc-btn-danger" data-p3-progress-decision="rejected">Reject / revoke</button>
+            </div>` : ''}
+        </div>`
+      : '';
     const contractorNeedsConsultant = ms.hasConsultant
-      && wcSide(AppState.user?.role || window.currentUserRole) === 'Contractor';
+      && wcSide(role) === 'Contractor'
+      && !ms.contractorProgressAllowed;
+    const contractorPermissionNotice = ms.hasConsultant
+      && wcSide(role) === 'Contractor'
+      && ms.contractorProgressAllowed
+      ? '<div class="sc-card" style="order:4;padding:12px 20px;color:var(--c-muted);font-size:12px;">The consultant granted contractor progress entry for this milestone.</div>'
+      : '';
     if (contractorNeedsConsultant) {
+      const requestStatus = !request
+        ? ''
+        : request.status === 'open'
+          ? `<p style="font-size:12px;">Permission requested on ${_wcFmtDate(request.requested_at)}. Waiting for the consultant.</p>`
+          : request.decision === 'rejected'
+            ? '<p style="font-size:12px;">The consultant declined this request.</p>'
+            : request.decision
+              ? `<p style="font-size:12px;">${escapeHtml(decisionLabels[request.decision] || 'The consultant updated this request.')}</p>`
+              : '<p style="font-size:12px;">The consultant recorded progress for this request.</p>';
+      const canRequest = AppState.canWrite && !completed && isWCLeader(role) && request?.status !== 'open';
       return `<div class="sc-card" style="order:4;"><div style="padding:18px 20px;color:var(--c-muted);">
-        <strong style="color:var(--c-text);">Milestone progress is recorded by the consultant on this project.</strong>
-        <div style="margin-top:6px;">Contractor progress is recorded through linked activities.</div>
-        ${ms.consultantProgressRequest
-          ? `<p style="font-size:12px;">Consultant requested on ${_wcFmtDate(ms.consultantProgressRequest.requested_at)}${ms.consultantProgressRequest.note ? ` · ${escapeHtml(ms.consultantProgressRequest.note)}` : ''}</p>`
-          : AppState.canWrite && isWCLeader(AppState.user?.role || window.currentUserRole)
-            ? '<button type="button" class="sc-btn sc-btn-primary" data-p3-request-consultant-progress style="margin-top:10px;">Ask consultant to record progress</button>'
-            : ''}
+        <strong style="color:var(--c-text);">Contractor entry requires consultant permission.</strong>
+        <div style="margin-top:6px;">Progress is entered through linked activities unless the consultant grants manual entry for this milestone.</div>
+        ${requestStatus}
+        ${canRequest
+          ? '<button type="button" class="sc-btn sc-btn-primary" data-p3-request-consultant-progress style="margin-top:10px;">Request progress-entry permission</button>'
+          : ''}
       </div></div>`;
     }
     if (AppState.canWrite && !completed) {
-      return `
+      return `${decisionPanel}${contractorPermissionNotice}
     <div class="sc-card" id="p3DailyCard" style="order:4;">
       <div class="sc-card-hdr">
         <span class="sc-card-label" style="color:${accentColor};">Daily Progress Entry</span>
@@ -10936,16 +11003,16 @@ function openActualProgressPage(savedSchedule) {
           Progress = Cumulative ÷ Planned × 100
         </div>
         <div class="p3-btn-group" style="display:flex;flex-wrap:wrap;gap:8px;flex-shrink:0;">
-          <button class="sc-btn sc-btn-ghost" id="p3MarkEndBtn" ${exec < planned ? 'disabled title="Execute full quantity first"' : ''}>✓ Mark Ended</button>
+          ${ms.hasConsultant && wcSide(role) === 'Contractor' ? '' : `<button class="sc-btn sc-btn-ghost" id="p3MarkEndBtn" ${exec < planned ? 'disabled title="Execute full quantity first"' : ''}>✓ Mark Ended</button>`}
           <button class="sc-btn sc-btn-primary" id="p3UpdateBtn" style="background:${accentColor};font-size:14px;padding:10px 22px;">💾 Save Progress</button>
         </div>
       </div>
     </div>`;
     }
     if (completed) {
-      return `<div class="sc-card" style="order:4;"><div style="padding:20px;text-align:center;color:${accentColor};font-weight:500;font-size:14px;">✅ Milestone completed — ${exec} ${ms.unit || ''} executed in total.</div></div>`;
+      return `${decisionPanel}<div class="sc-card" style="order:4;"><div style="padding:20px;text-align:center;color:${accentColor};font-weight:500;font-size:14px;">✅ Milestone completed — ${exec} ${ms.unit || ''} executed in total.</div></div>`;
     }
-    return `<div class="sc-card" style="order:4;"><div style="padding:20px;text-align:center;" class="view-only-hint">🔒 Progress entry is disabled in view-only mode.</div></div>`;
+    return `${decisionPanel}<div class="sc-card" style="order:4;"><div style="padding:20px;text-align:center;" class="view-only-hint">🔒 Progress entry is disabled in view-only mode.</div></div>`;
   }
 
   function currentCalendarHTML() {
@@ -11153,7 +11220,8 @@ function openActualProgressPage(savedSchedule) {
     // FIX 5/6: determine which table this milestone belongs to
     const isExtMs     = ms._sourceTable === 'additional_milestones';
     const contractorManualProgressBlocked = ms.hasConsultant
-      && wcSide(AppState.user?.role || window.currentUserRole) === 'Contractor';
+      && wcSide(AppState.user?.role || window.currentUserRole) === 'Contractor'
+      && !ms.contractorProgressAllowed;
     const activityEntries = ms.progress_source === 'activities' ? (ms.activityEntries || []) : [];
     const progressEntries = ms.progress_source === 'activities' ? activityEntries : (ms.entries || []);
 
@@ -11274,6 +11342,33 @@ function openActualProgressPage(savedSchedule) {
     el.querySelectorAll('[data-p3-open-activity-report]').forEach((button) => {
       button.addEventListener('click', () => window._openMilestoneActivityReport(button.dataset.p3OpenActivityReport));
     });
+    el.querySelectorAll('[data-p3-progress-decision]').forEach((button) => {
+      button.addEventListener('click', async () => {
+        const decision = button.dataset.p3ProgressDecision;
+        if (decision === 'grant_project'
+          && !confirm('Allow contractor progress entry on all existing unfinished manually tracked milestones in this project?')) return;
+        if (decision === 'rejected' && ms.consultantProgressRequest.decision
+          && ms.consultantProgressRequest.decision !== 'rejected'
+          && !confirm('Revoke this permission? Existing progress entries will be kept, but the contractor will lose permission for future entry and edits.')) return;
+        button.disabled = true;
+        try {
+          const result = await apiRequest(`${BACKEND}/api/milestone-progress-requests/${encodeURIComponent(ms.consultantProgressRequest.id)}/decision`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              decision,
+              note: el.querySelector('[data-p3-progress-decision-note]')?.value.trim() || '',
+            }),
+          });
+          if (!result) return;
+          if (result.error) throw new Error(result.error);
+          await openSchedulePanel();
+        } catch (error) {
+          button.disabled = false;
+          alert(`Unable to update progress permission: ${error.message}`);
+        }
+      });
+    });
     if (ms.progress_source === 'activities') loadActivityMilestoneDetail(ms, token, isExtMs);
 
     if (AppState.canWrite && !completed) {
@@ -11288,15 +11383,15 @@ function openActualProgressPage(savedSchedule) {
     }
     el.querySelector('[data-p3-request-consultant-progress]')?.addEventListener('click', async (event) => {
       const button = event.currentTarget;
-      const note = (prompt('Optional note for the consultant:') || '').trim();
+      const note = (prompt('Optional note for the consultant about this progress-entry permission request:') || '').trim();
       button.disabled = true;
       try {
-        const response = await fetch(`${BACKEND}/api/milestones/${isExtMs ? 'additional' : 'baseline'}/${encodeURIComponent(ms.id)}/progress-request`, {
-          method: 'POST', headers: _authHeaders(true),
+        const result = await apiRequest(`${BACKEND}/api/milestones/${isExtMs ? 'additional' : 'baseline'}/${encodeURIComponent(ms.id)}/progress-request`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ note }),
         });
-        const result = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
+        if (!result) return;
+        if (result.error) throw new Error(result.error);
         ms.consultantProgressRequest = result.request;
         renderDetail(ms, targetEl);
       } catch (error) {
@@ -17142,7 +17237,7 @@ async function _openMeetingNotification(entityType, entityId) {
   return true;
 }
 
-async function _openMilestoneNotification(entityType, entityId) {
+async function _openMilestoneNotification(entityType, entityId, milestoneKind = null) {
   const projectId = localStorage.getItem('activeProjectId');
   const response = await authFetch(`${API}/get-schedule?projectId=${encodeURIComponent(projectId || '')}`);
   if (!response || !response.ok) return false;
@@ -17158,6 +17253,7 @@ async function _openMilestoneNotification(entityType, entityId) {
   if (!schedule || !milestone) return false;
 
   await openSchedulePanel();
+  if (milestoneKind) return Boolean(window._openScheduleMilestoneByKind?.(milestoneKind, entityId));
   const row = await _waitForElement(`.p3ms[data-id="${CSS.escape(String(entityId))}"]`);
   if (!row) return false;
   row.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -29286,6 +29382,7 @@ async function createStampArtworkCanvas(draft, stampType = 'APPROVED', targetWid
       const workflowTypes = new Set([
         'work_center_progress', 'work_center_task', 'activity_verification',
         'rework_item', 'milestone_breakdown_request', 'milestone_override',
+        'milestone_progress_request',
       ]);
       if (!workflowTypes.has(String(target?.entityType || ''))) {
         return originalOpenNotificationTarget(target);
@@ -29325,6 +29422,11 @@ async function createStampArtworkCanvas(draft, stampType = 'APPROVED', targetWid
           return await window._openActivityVerificationNotification(target.entityId, result.target);
         }
         if (result.target.type === 'milestone') {
+          if (target.entityType === 'milestone_progress_request') {
+            const milestone = result.target.milestone;
+            const entityType = milestone.kind === 'additional' ? 'additional_milestones' : 'milestones';
+            return await _openMilestoneNotification(entityType, milestone.id, milestone.kind);
+          }
           await window.openMilestoneDeepLink(result.target.milestone);
           return true;
         }
