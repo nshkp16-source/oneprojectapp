@@ -10932,6 +10932,28 @@ function openActualProgressPage(savedSchedule) {
       grant_project: 'Permission granted for eligible remaining project milestones',
       rejected: 'Permission request declined',
     };
+    const showPermissionStatus = ms.hasConsultant
+      && ['Contractor', 'Consultant'].includes(wcSide(role));
+    const activePermission = ms.contractorProgressAllowed ? ms.contractorProgressPermission : null;
+    const permissionStatus = activePermission
+      ? `${decisionLabels[activePermission.decision] || 'Contractor progress-entry permission is active.'}${activePermission.decided_by_role ? ` · ${activePermission.decided_by_role}` : ''}${activePermission.granted_at ? ` · ${_wcFmtDate(activePermission.granted_at)}` : ''}`
+      : request?.status === 'open'
+          ? `Permission request submitted${request.requested_by_role ? ` by ${request.requested_by_role}` : ''} on ${_wcFmtDate(request.requested_at)}. Waiting for the consultant.`
+          : request?.decision === 'rejected'
+            ? `Permission request declined${request.decided_by_role ? ` by ${request.decided_by_role}` : ''}${request.decided_at ? ` on ${_wcFmtDate(request.decided_at)}` : ''}.`
+            : ms.contractorProgressPermission?.revoked_at
+              ? `Contractor progress-entry permission was revoked${ms.contractorProgressPermission.decided_by_role ? ` · ${ms.contractorProgressPermission.decided_by_role}` : ''}. Existing progress is retained.`
+            : request?.decision
+              ? `${decisionLabels[request.decision] || 'Permission request updated'}${request.decided_by_role ? ` · ${request.decided_by_role}` : ''}${request.decided_at ? ` · ${_wcFmtDate(request.decided_at)}` : ''}`
+              : '';
+    const permissionStatusBanner = showPermissionStatus && permissionStatus
+      ? `<div class="sc-card" style="order:4;padding:14px 20px;border-left:4px solid ${activePermission ? 'var(--c-brand)' : request?.status === 'open' ? '#d97706' : '#dc2626'};">
+          <strong style="color:var(--c-text);">Milestone progress-permission status</strong>
+          <div style="margin-top:5px;color:var(--c-muted);font-size:12px;">${escapeHtml(permissionStatus)}</div>
+          ${(request?.note || activePermission?.request_note) ? `<div style="margin-top:5px;color:var(--c-muted);font-size:12px;">Request note: ${escapeHtml(request?.note || activePermission.request_note)}</div>` : ''}
+          ${(request?.decision_note || activePermission?.decision_note) ? `<div style="margin-top:5px;color:var(--c-muted);font-size:12px;">Decision note: ${escapeHtml(request?.decision_note || activePermission.decision_note)}</div>` : ''}
+        </div>`
+      : '';
     const decisionPanel = isConsultantLeader && request
       ? `<div class="sc-card" style="order:4;padding:16px 20px;">
           <strong style="color:var(--c-text);">Contractor progress permission request</strong>
@@ -10952,33 +10974,18 @@ function openActualProgressPage(savedSchedule) {
     const contractorNeedsConsultant = ms.hasConsultant
       && wcSide(role) === 'Contractor'
       && !ms.contractorProgressAllowed;
-    const contractorPermissionNotice = ms.hasConsultant
-      && wcSide(role) === 'Contractor'
-      && ms.contractorProgressAllowed
-      ? '<div class="sc-card" style="order:4;padding:12px 20px;color:var(--c-muted);font-size:12px;">The consultant granted contractor progress entry for this milestone.</div>'
-      : '';
     if (contractorNeedsConsultant) {
-      const requestStatus = !request
-        ? ''
-        : request.status === 'open'
-          ? `<p style="font-size:12px;">Permission requested on ${_wcFmtDate(request.requested_at)}. Waiting for the consultant.</p>`
-          : request.decision === 'rejected'
-            ? '<p style="font-size:12px;">The consultant declined this request.</p>'
-            : request.decision
-              ? `<p style="font-size:12px;">${escapeHtml(decisionLabels[request.decision] || 'The consultant updated this request.')}</p>`
-              : '<p style="font-size:12px;">The consultant recorded progress for this request.</p>';
       const canRequest = AppState.canWrite && !completed && isWCLeader(role) && request?.status !== 'open';
-      return `<div class="sc-card" style="order:4;"><div style="padding:18px 20px;color:var(--c-muted);">
+      return `${permissionStatusBanner}<div class="sc-card" style="order:4;"><div style="padding:18px 20px;color:var(--c-muted);">
         <strong style="color:var(--c-text);">Contractor entry requires consultant permission.</strong>
         <div style="margin-top:6px;">Progress is entered through linked activities unless the consultant grants manual entry for this milestone.</div>
-        ${requestStatus}
         ${canRequest
           ? '<button type="button" class="sc-btn sc-btn-primary" data-p3-request-consultant-progress style="margin-top:10px;">Request progress-entry permission</button>'
           : ''}
       </div></div>`;
     }
     if (AppState.canWrite && !completed) {
-      return `${decisionPanel}${contractorPermissionNotice}
+      return `${permissionStatusBanner}${decisionPanel}
     <div class="sc-card" id="p3DailyCard" style="order:4;">
       <div class="sc-card-hdr">
         <span class="sc-card-label" style="color:${accentColor};">Daily Progress Entry</span>
@@ -11010,9 +11017,9 @@ function openActualProgressPage(savedSchedule) {
     </div>`;
     }
     if (completed) {
-      return `${decisionPanel}<div class="sc-card" style="order:4;"><div style="padding:20px;text-align:center;color:${accentColor};font-weight:500;font-size:14px;">✅ Milestone completed — ${exec} ${ms.unit || ''} executed in total.</div></div>`;
+      return `${permissionStatusBanner}${decisionPanel}<div class="sc-card" style="order:4;"><div style="padding:20px;text-align:center;color:${accentColor};font-weight:500;font-size:14px;">✅ Milestone completed — ${exec} ${ms.unit || ''} executed in total.</div></div>`;
     }
-    return `${decisionPanel}<div class="sc-card" style="order:4;"><div style="padding:20px;text-align:center;" class="view-only-hint">🔒 Progress entry is disabled in view-only mode.</div></div>`;
+    return `${permissionStatusBanner}${decisionPanel}<div class="sc-card" style="order:4;"><div style="padding:20px;text-align:center;" class="view-only-hint">🔒 Progress entry is disabled in view-only mode.</div></div>`;
   }
 
   function currentCalendarHTML() {
