@@ -23793,13 +23793,18 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
   const reportFiles = clientView ? [] : (Array.isArray(card.report?.attachments) ? card.report.attachments : []);
   // Tasks are the contractor's internal breakdown. The client and the consultant (viewing a contractor activity) do not get this tab.
   const hideTasksTab = clientView || (viewerSide === 'Consultant' && activity.side === 'Contractor');
-  const canEditAttachments = Boolean(card.can_edit_activity);
+  // The server decides who may edit, but the card also refuses to offer edit, delete or file changes
+  // when the viewer's side does not own the activity (for example a consultant on a contractor activity).
+  const sideMismatch = Boolean(viewerSide && activity.side && viewerSide !== activity.side);
+  const canEditActivity = Boolean(card.can_edit_activity) && !sideMismatch;
+  const canEditAttachments = canEditActivity;
   const pendingReviewCount = verifications.filter(item => item.status === 'pending').length;
   const canCertify = Boolean(activity.drives_milestone && activity.side === 'Contractor' && viewerSide !== 'Client'
     && (viewerSide !== 'Consultant' || verifications.length > 0));
   const tabs = [
     ['overview', 'Overview'],
-    ['work', 'Work', hideTasksTab ? 0 : tasks.length],
+    // The client has nothing to put in a Work tab, so the tab is not offered at all.
+    ...(clientView ? [] : [['work', 'Work', hideTasksTab ? 0 : tasks.length]]),
     ...(canCertify ? [[viewerSide === 'Consultant' ? 'verify-work' : 'certification',
       viewerSide === 'Consultant' ? 'Verify' : 'Review', pendingReviewCount, true]] : []),
   ];
@@ -23815,12 +23820,6 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
   const progress = clientView ? certified : Math.max(0, Math.min(100, Number(activity.progress_pct) || 0));
   const start = activity.start_date ? String(activity.start_date).slice(0, 10) : '—';
   const end = activity.end_date ? String(activity.end_date).slice(0, 10) : '—';
-  const openReworkCount = rework.filter(item => item.status !== 'closed').length;
-  const canCloseFromCard = viewerSide === 'Consultant' && isWCLeader(window.currentUserRole)
-    && activity.drives_milestone && activity.status !== 'closed';
-  const closeBlocker = (Number(activity.certified_progress_pct) || 0) < 100
-    ? 'Activity progress must be 100% certified.'
-    : openReworkCount ? 'Close all open rework and snags first.' : '';
   const dateValue = value => {
     if (!value || value === '—') return null;
     const [year, month, day] = String(value).slice(0, 10).split('-').map(Number);
@@ -23834,12 +23833,7 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
     ? Math.max(0, Math.min(100, Math.round((Math.min(todayDay, endDay) - startDay) / (endDay - startDay) * 1000) / 10))
     : activity.status === 'completed' ? 100 : 0;
   const milestoneTitle = activity.baseline_milestone_title || activity.additional_milestone_title || activity.milestone_name;
-  const milestoneStart = activity.baseline_milestone_start || activity.additional_milestone_start;
-  const milestoneEnd = activity.baseline_milestone_end || activity.additional_milestone_end;
   const dateText = _wcFmtDate;
-  const measure = activity.activity_type === 'quantity' || activity.activity_type === 'count'
-    ? `${Number(activity.planned_quantity) || 0} ${activity.unit || ''} planned`
-    : `${String(activity.activity_type || 'progress').replace(/_/g, ' ')} measure`;
   const actual = clientView ? `${certified}% certified` : activity.activity_type === 'quantity' || activity.activity_type === 'count'
     ? `${reports.reduce((sum, item) => sum + (Number(item.quantity_done) || 0), 0)} ${activity.unit || ''}`
     : `${progress}%`;
@@ -24031,7 +24025,7 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
         : canCertify
           ? `<button type="button" class="rc-btn" data-pe-goto="${reviewTabKey}">Request review</button>`
           : '';
-    const editAction = card.can_edit_activity
+    const editAction = canEditActivity
       ? '<button type="button" class="rc-btn" data-wf-open-edit>Edit activity</button>'
       : '';
     return primaryAction || editAction
@@ -24043,7 +24037,7 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
       <summary><span class="pe-label">Files${filesCount ? ` <span class="detail-tab-count">${filesCount}</span>` : ''}</span><span class="pe-fold-hint" aria-hidden="true"></span></summary>
       <div style="margin-top:12px;">${attachmentPanel.replace('<section class="pe-panel">', '<section>')}</div>
     </details>`;
-  const deleteRow = (card.can_delete_activity && !card.report && !card.can_edit_activity) ? `
+  const deleteRow = (card.can_delete_activity && !sideMismatch && !card.report && !canEditActivity) ? `
     <div style="margin-top:14px;text-align:right;"><button type="button" data-pe-delete-activity
       style="min-height:44px;padding:8px 12px;border:1px solid #fecaca;border-radius:7px;background:#fff;color:#b91c1c;cursor:pointer;">Delete activity</button></div>` : '';
   const panes = {
@@ -24082,7 +24076,7 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
           })()}
         </div>
       </details>`}
-      <nav aria-label="Activity details" class="detail-tab-list">${tabButtons}</nav>
+      ${tabs.length > 1 ? `<nav aria-label="Activity details" class="detail-tab-list">${tabButtons}</nav>` : ''}
       <div style="padding:16px;background:#f8fafc;">${tabs.map(([id]) => `<div data-pe-pane="${id}" style="display:${id === activeTab ? 'block' : 'none'};">${panes[id] || ''}</div>`).join('')}</div>
       ${primaryBar}
     </div>`;
@@ -24932,7 +24926,8 @@ async function _peOpenAddForm(activityId = null) {
     if (!cardResponse) { alert('Your session could not be refreshed. Please sign in again.'); return; }
     const card = await cardResponse.json().catch(() => ({}));
     if (!cardResponse.ok) { alert(card.error || 'The activity could not be loaded for editing.'); return; }
-    if (!card.can_edit_activity) { alert('You cannot edit this activity.'); return; }
+    const editSideMismatch = Boolean(card.viewer_side && card.activity?.side && card.viewer_side !== card.activity.side);
+    if (!card.can_edit_activity || editSideMismatch) { alert('You cannot edit this activity.'); return; }
     editingActivity = card;
   }
   _pe2 = { projectId, type: _pe2DefaultType(), milestones: (ms && ms.milestones) || [], members: (tm && tm.members) || [],
