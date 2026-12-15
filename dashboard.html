@@ -22541,13 +22541,8 @@ async function _peLoadDetail(recordId, tabKey) {
     }
     const selectedTab = sessionStorage.getItem(`pe-activity-tab-${recordId}`) || 'overview';
     const verificationId = sessionStorage.getItem(`pe-verification-${recordId}`);
-    try {
-      const report = await _peFetchActivityReport(recordId, projectId, verificationId || null);
-      card.report = report;
-    } catch (reportError) {
-      console.warn('Activity report could not be loaded for overview:', reportError);
-      card.report = null;
-    }
+    card.report = null;
+    card.preview_verification_id = verificationId || null;
     container.innerHTML = _peActivityCardHtml(card, verificationData, selectedTab);
     _peWireActivityCard(recordId, card, task, verificationData);
     _peUpdateStatusBadge({ ...task, ...card.activity });
@@ -23803,6 +23798,7 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
     && (viewerSide !== 'Consultant' || verifications.length > 0));
   const tabs = [
     ['overview', 'Overview'],
+    ['preview', 'Preview'],
     // The client has nothing to put in a Work tab, so the tab is not offered at all.
     ...(clientView ? [] : [['work', 'Work', hideTasksTab ? 0 : tasks.length]]),
     ...(canCertify ? [[viewerSide === 'Consultant' ? 'verify-work' : 'certification',
@@ -23850,19 +23846,84 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
         ${resource.planned_hours != null ? ` · ${escapeHtml(String(resource.planned_hours))} planned hours` : ''}
       </div>`).join('')
     : '<p style="font-size:12px;color:#64748b;margin:8px 0 0;">No planned resources added.</p>';
-  const overview = card.report ? _peActivityReportHtml(card.report) : `
-    <section style="display:grid;gap:14px;">
-      <div class="pe-panel" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:24px;">
-        <div><div class="pe-label">Scope</div><div class="pe-text">${escapeHtml(activity.description || 'No scope description provided.')}</div></div>
-        <div><div class="pe-label">Finished when</div><div class="pe-text">${escapeHtml(activity.done_when || 'No completion condition provided.')}</div></div>
+  const weightPct = Math.max(0, Number(activity.milestone_weight_pct) || 0);
+  const certifiedContribution = activity.drives_milestone
+    ? Math.round(weightPct * certified / 100 * 10) / 10
+    : null;
+  const dateDiff = endDay ? Math.ceil((endDay - todayDay) / 86400000) : null;
+  const dateStatus = dateDiff == null
+    ? 'Dates not set'
+    : dateDiff === 0
+      ? 'Due today'
+      : dateDiff > 0
+        ? `${dateDiff} day${dateDiff === 1 ? '' : 's'} left`
+        : `${Math.abs(dateDiff)} day${Math.abs(dateDiff) === 1 ? '' : 's'} overdue`;
+  const progressAmount = reports.reduce((sum, report) => sum + (Number(report.quantity_done) || 0), 0);
+  const quantityText = ['quantity', 'count'].includes(activity.activity_type)
+    ? `${progressAmount} of ${activity.planned_quantity == null ? '—' : Number(activity.planned_quantity)} ${escapeHtml(activity.unit || '')}`.trim()
+    : '';
+  const latestReport = [...reports].sort((a, b) => String(b.report_date || '').localeCompare(String(a.report_date || '')))[0] || null;
+  const latestCertificate = [...verifications]
+    .filter(item => ['verified', 'verified_with_changes'].includes(String(item.effective_status || item.status || '')))
+    .sort((a, b) => String(b.decided_at || '').localeCompare(String(a.decided_at || '')))[0] || null;
+  const latestUpdate = clientView
+    ? (latestCertificate
+      ? `${dateText(latestCertificate.decided_at)} — ${latestCertificate.certification_note || latestCertificate.decision_reason || 'Certificate issued'}`
+      : 'No certificate update yet')
+    : (latestReport
+      ? `${dateText(latestReport.report_date)} — ${latestReport.work_done || latestReport.notes || 'Approved work update'}`
+      : 'No approved update yet');
+  const openReworkCount = rework.filter(item => String(item.status || '').toLowerCase() !== 'closed').length;
+  const attentionText = clientView
+    ? (dateDiff != null && dateDiff < 0 ? 'Schedule requires attention' : 'No immediate action')
+    : pendingReviewCount
+      ? `${pendingReviewCount} verification request${pendingReviewCount === 1 ? '' : 's'} waiting`
+      : openReworkCount
+        ? `${openReworkCount} rework item${openReworkCount === 1 ? '' : 's'} open`
+        : 'No immediate action';
+  const planLine = plannedToday === progress
+    ? 'On plan'
+    : progress > plannedToday
+      ? `${Math.round((progress - plannedToday) * 10) / 10}% ahead of plan`
+      : `${Math.round((plannedToday - progress) * 10) / 10}% behind plan`;
+  const overview = `
+    <section style="display:grid;gap:12px;">
+      <div class="pe-panel" style="display:grid;gap:14px;">
+        <div>
+          <div style="display:flex;align-items:flex-end;gap:14px;flex-wrap:wrap;">
+            <div>
+              <div class="pe-label">Certified</div>
+              <strong style="display:block;margin-top:3px;font-size:28px;line-height:1;">${certified}%</strong>
+            </div>
+            ${clientView ? '' : `<div><div class="pe-label">Claimed</div><strong style="display:block;margin-top:5px;font-size:18px;">${progress}%</strong></div>`}
+          </div>
+          <div style="position:relative;height:10px;margin-top:12px;border-radius:999px;background:#e2e8f0;overflow:hidden;">
+            ${clientView ? '' : `<span style="display:block;width:${progress}%;height:100%;background:#94a3b8;"></span>`}
+            <span style="position:absolute;left:0;top:0;width:${certified}%;height:100%;background:#0f766e;"></span>
+          </div>
+          ${clientView ? '' : `<div style="margin-top:6px;font-size:12px;color:${planLine === 'On plan' ? '#475569' : '#b45309'};">${escapeHtml(planLine)}</div>`}
+        </div>
+        ${activity.drives_milestone ? `<div style="padding:9px 10px;border:1px solid #dbe3ec;background:#f8fafc;">
+          <div style="font-size:11px;color:#64748b;">Milestone contribution</div>
+          <div style="margin-top:3px;font-size:13px;font-weight:700;color:#1e293b;">${weightPct}% weight · ${certifiedContribution}% certified contribution</div>
+          ${milestoneTitle ? `<div style="margin-top:3px;font-size:12px;color:#475569;">${escapeHtml(milestoneTitle)}</div>` : ''}
+        </div>` : ''}
+        ${quantityText ? `<div><div class="pe-label">Quantity</div><div style="margin-top:4px;font-size:13px;font-weight:600;">${escapeHtml(quantityText)}</div></div>` : ''}
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;">
+          <div><div class="pe-label">Dates</div><div style="margin-top:4px;font-size:13px;">${escapeHtml(dateText(start))} – ${escapeHtml(dateText(end))}</div><div style="margin-top:3px;font-size:12px;color:#b45309;">${escapeHtml(dateStatus)}</div></div>
+          <div><div class="pe-label">Attention</div><div style="margin-top:4px;font-size:13px;">${escapeHtml(attentionText)}</div></div>
+        </div>
+        <div><div class="pe-label">Latest update</div><div style="margin-top:4px;font-size:13px;line-height:1.5;">${escapeHtml(latestUpdate)}</div></div>
+        ${activity.done_when ? `<div><div class="pe-label">Done when</div><div style="margin-top:4px;font-size:13px;">${escapeHtml(activity.done_when)}</div></div>` : ''}
       </div>
-      ${!clientView ? `<details class="pe-panel pe-fold">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="rc-btn" data-pe-preview-report>Preview report</button>
+        <button type="button" class="rc-btn" data-pe-download-report>Download PDF</button>
+      </div>
+      ${plannedResources.length && !clientView ? `<details class="pe-panel pe-fold">
         <summary><span class="pe-label">Planned resources</span><span class="pe-fold-hint" aria-hidden="true"></span></summary>
         <div style="margin-top:8px;">${plannedResourceHtml}</div>
       </details>` : ''}
-      <div style="font-size:12px;color:#475569;padding:0 4px;line-height:1.6;">
-        ${activity.linked_file_name ? `<span>Plan file: </span><span translate="no" data-user>${escapeHtml(activity.linked_file_name)}</span> · ` : ''}<span>Created </span><span>${escapeHtml(dateText(activity.created_at))}</span>${activity.creator_role ? ` <span>by </span><span>${escapeHtml(activity.creator_role)}</span>` : ''}
-      </div>
     </section>`;
   const activityAttachmentIds = new Map(attachments.map((file) => [`${file.file_name}|${file.file_url}`, file.id]));
   const attachmentItems = [
@@ -24042,6 +24103,7 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
       style="min-height:44px;padding:8px 12px;border:1px solid #fecaca;border-radius:7px;background:#fff;color:#b91c1c;cursor:pointer;">Delete activity</button></div>` : '';
   const panes = {
     overview: overview + filesFold + deleteRow,
+    preview: `<button type="button" class="rc-btn" data-pe-preview-back>← Back to overview</button><div data-pe-preview-content style="margin-top:12px;"><p style="color:#64748b;">Loading report preview...</p></div>`,
     work: workPane,
     certification: verificationPanel,
     'verify-work': verificationPanel,
@@ -24062,20 +24124,6 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
           return kpi('Claimed', `${progress}%`) + kpi('Certified', `${certified}%`, '#0f766e');
         })()}
       </div>
-      ${clientView ? '' : `<details class="pe-more-figs">
-        <summary>More figures</summary>
-        <div class="pe-kpis">
-          ${(() => {
-            const variance = Math.round((progress - plannedToday) * 10) / 10;
-            const kpi = (label, value, color) => `<div class="pe-kpi"><div class="pe-kpi-l">${label}</div><div class="pe-kpi-v"${color ? ` style="color:${color};"` : ''}>${value}</div></div>`;
-            return [
-              kpi('Planned today', `${plannedToday}%`),
-              kpi('Variance', `${variance > 0 ? '+' : variance < 0 ? '−' : ''}${Math.abs(variance)}%`, variance < 0 ? '#b91c1c' : variance > 0 ? '#15803d' : ''),
-              kpi('Reported work', actual),
-            ].join('');
-          })()}
-        </div>
-      </details>`}
       ${tabs.length > 1 ? `<nav aria-label="Activity details" class="detail-tab-list">${tabButtons}</nav>` : ''}
       <div style="padding:16px;background:#f8fafc;">${tabs.map(([id]) => `<div data-pe-pane="${id}" style="display:${id === activeTab ? 'block' : 'none'};">${panes[id] || ''}</div>`).join('')}</div>
       ${primaryBar}
@@ -24378,6 +24426,32 @@ function _peCertificationPanel(activity, tasks, reports, verifications, rework, 
 function _peWireActivityCard(recordId, card, cachedRecord, verificationData) {
   const container = document.getElementById(`pe-detail-inner-${recordId}`);
   if (!container) return;
+  const ensureActivityReport = async () => {
+    if (card.report && typeof card.report === 'object') return card.report;
+    const projectId = Number(card.activity?.project_id);
+    if (!projectId) throw new Error('The project for this activity is not available.');
+    const report = await _peFetchActivityReport(recordId, projectId, card.preview_verification_id || null);
+    card.report = report;
+    const previewPane = container.querySelector('[data-pe-preview-content]');
+    if (previewPane) {
+      previewPane.innerHTML = _peActivityReportHtml(report);
+      previewPane.querySelectorAll('[data-pe-download-report]').forEach(button => button.addEventListener('click', async () => {
+        button.disabled = true;
+        try {
+          await _peDownloadActivityReportPdf(report);
+        } catch (error) {
+          console.error('Report PDF export failed:', error);
+          _peShowActivityNotice(recordId, 'Could not download the PDF for this activity.', true);
+        } finally {
+          button.disabled = false;
+        }
+      }));
+    }
+    container.querySelectorAll('[data-pe-download-report]').forEach(button => {
+      button.disabled = false;
+    });
+    return report;
+  };
   container.querySelector('[data-pe-delete-activity]')?.addEventListener('click', async () => {
     try {
       await _peDeleteActivityWithPreview(recordId, card.activity);
@@ -24386,7 +24460,7 @@ function _peWireActivityCard(recordId, card, cachedRecord, verificationData) {
     }
   });
   const selectedTab = () => container.querySelector('[data-pe-tab][aria-selected="true"]')?.getAttribute('data-pe-tab') || 'overview';
-  container.querySelectorAll('[data-pe-tab]').forEach(button => button.addEventListener('click', () => {
+  container.querySelectorAll('[data-pe-tab]').forEach(button => button.addEventListener('click', async () => {
     const tab = button.getAttribute('data-pe-tab');
     sessionStorage.setItem(`pe-activity-tab-${recordId}`, tab);
     container.querySelectorAll('[data-pe-tab]').forEach(item => {
@@ -24396,7 +24470,26 @@ function _peWireActivityCard(recordId, card, cachedRecord, verificationData) {
     container.querySelectorAll('[data-pe-pane]').forEach(pane => {
       pane.style.display = pane.getAttribute('data-pe-pane') === tab ? 'block' : 'none';
     });
+    if (tab === 'preview') {
+      const previewPane = container.querySelector('[data-pe-preview-content]');
+      if (previewPane) previewPane.innerHTML = '<p style="color:#64748b;">Loading report preview...</p>';
+      try {
+        await ensureActivityReport();
+      } catch (error) {
+        console.error('Activity report preview failed:', error);
+        if (previewPane) previewPane.innerHTML = '<p role="alert" style="color:#b91c1c;">Could not load the report preview.</p>';
+      }
+    }
   }));
+  container.querySelectorAll('[data-pe-preview-report]').forEach(button => button.addEventListener('click', () => {
+    container.querySelector('[data-pe-tab="preview"]')?.click();
+  }));
+  container.querySelectorAll('[data-pe-preview-back]').forEach(button => button.addEventListener('click', () => {
+    container.querySelector('[data-pe-tab="overview"]')?.click();
+  }));
+  if (selectedTab() === 'preview') {
+    container.querySelector('[data-pe-tab="preview"]')?.click();
+  }
   container.querySelectorAll('[data-pe-goto]').forEach(button => button.addEventListener('click', () => {
     container.querySelector(`[data-pe-tab="${button.getAttribute('data-pe-goto')}"]`)?.click();
     container.querySelector('.detail-tab-list')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -24793,13 +24886,15 @@ function _peWireActivityCard(recordId, card, cachedRecord, verificationData) {
     closeSections(button.closest('[data-pe-csec-root]'));
   }));
   container.querySelectorAll('[data-pe-download-report]').forEach(button => button.addEventListener('click', async () => {
+    button.disabled = true;
     try {
-      const report = (card.report && typeof card.report === 'object') ? card.report : null;
-      if (!report) { _peShowActivityNotice(recordId, 'The activity report is not available yet.', true); return; }
+      const report = await ensureActivityReport();
       await _peDownloadActivityReportPdf(report);
     } catch (err) {
       console.error('Report PDF export failed:', err);
       _peShowActivityNotice(recordId, 'Could not download the PDF for this activity.', true);
+    } finally {
+      button.disabled = false;
     }
   }));
   container.querySelectorAll('[data-pe-open-task]').forEach(button => button.addEventListener('click', async () => {
