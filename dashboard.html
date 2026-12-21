@@ -5966,6 +5966,14 @@ const OPA_PATTERNS = [
 ];
 /* ═══ EXTRA FRENCH ENTRIES (added) — strings that JS renders later ═══ */
 Object.assign(OPA_FR, {
+  "1. Select activity categories": "1. Sélectionner les catégories d'activité",
+  "Custom activity: type only the key details here, then attach the full activity document.": "Activité personnalisée : saisissez seulement les détails essentiels, puis joignez le document complet de l'activité.",
+  "Activity document (PDF) *": "Document de l'activité (PDF) *",
+  "The full description that readers use to understand this activity: scope, method, drawings and finish conditions. Maximum 10 MB.": "La description complète qui permet aux lecteurs de comprendre l'activité : portée, méthode, plans et conditions d'achèvement. 10 Mo maximum.",
+  "Attach the activity document (PDF).": "Joignez le document de l'activité (PDF).",
+  "Current document": "Document actuel",
+  "Supporting files (optional)": "Fichiers justificatifs (facultatif)",
+  "3. Task sheet": "3. Fiche de tâche",
   "Blank PDF template for task reports (max 10 MB)": "Modèle PDF vierge pour les rapports de tâches (10 Mo max.)",
   "Team members use this template when reporting on any task, unless the task has its own.": "Les membres de l’équipe utilisent ce modèle pour chaque tâche, sauf si la tâche a le sien.",
   "Photos and location (optional)": "Photos et emplacement (facultatif)",
@@ -25245,7 +25253,7 @@ function _pe2DefaultType() {
 }
 document.addEventListener('change', (event) => {
   const input = event.target;
-  if (!input.matches?.('#wc-cr-report-template, #pe2-report-template, [data-task-report-template]')) return;
+  if (!input.matches?.('#wc-cr-report-template, #pe2-report-template, #pe2-document, [data-task-report-template]')) return;
   const file = input.files?.[0];
   if (file && (!/\.pdf$/i.test(file.name) || file.size > 10 * 1024 * 1024)) {
     input.value = '';
@@ -25253,6 +25261,45 @@ document.addEventListener('change', (event) => {
     alert(localStorage.getItem('appLanguage') === 'French' ? (OPA_FR[message] || message) : message);
   }
 }, true);
+
+// Two pages for a new activity (details, then tasks) and a different layout for custom reports.
+function _pe2Layout() {
+  const el = (id) => document.getElementById(id);
+  const body = el('pe2-body');
+  if (!body) return;
+  const custom = _pe2.reportMode === 'pdf';
+  const show = (node, visible) => node?.toggleAttribute('data-pe2-off', !visible);
+  if (!el('pe2-layout-style'))
+    document.head.insertAdjacentHTML('beforeend', '<style id="pe2-layout-style">[data-pe2-off]{display:none!important}</style>');
+  if (!_pe2.editingActivity) {
+    const second = _pe2.page === 2;
+    [...body.children].forEach((child) => show(child, (child.id === 'pe2-step-tasks') === second));
+    show(el('pe2-back'), second);
+    show(el('pe2-next'), !second);
+    show(el('pe2-save'), second);
+  }
+  const onFirst = _pe2.editingActivity || _pe2.page !== 2;
+  show(el('pe2-custom-note'), custom && onFirst);
+  if (el('pe2-custom-note')) el('pe2-custom-note').style.display = 'block';
+  if (el('pe2-doc-box')) el('pe2-doc-box').style.display = custom ? 'block' : 'none';
+  show(el('pe2-measure-title'), !custom);
+  show(el('pe2-donewhen-box'), !custom && onFirst);
+  const text = (id, value) => { if (el(id) && el(id).textContent !== value) el(id).textContent = value; };
+  text('pe2-desc-label', custom ? 'Short summary' : 'Scope');
+  text('pe2-attach-label', custom ? 'Supporting files (optional)' : 'Attachments (optional)');
+  if (!_pe2.editingActivity) text('pe2-tasks-title', custom ? '3. Task sheet' : '4. Task sheet');
+}
+function _pe2GoTo(page) {
+  if (page === 2) {
+    const problem = _pe2Problem(true);
+    if (problem) return alert(problem);
+  }
+  _pe2.page = page;
+  if (page === 2) _pe2RenderTasks();
+  _pe2Layout();
+  const body = document.getElementById('pe2-body');
+  if (body) body.scrollTop = 0;
+}
 
 function _pe2NewTask() { return { title: '', instructions: '', priority: 'normal', start_date: '', end_date: '', members: [], weight: 100, stages: [_pe2NewStage(100)], report_mode: 'inherit', report_template_file: null, location: {} }; }
 function _pe2NewStage(weight) { return { title: '', weight, hold: false }; }
@@ -25362,8 +25409,10 @@ function _pe2FormHtml() {
         </select>
       </div>
 
+      <div id="pe2-custom-note" style="display:none;border-left:4px solid #007B8A;background:#f0fdfa;padding:10px 12px;font-size:13px;color:#134e4a;">Custom activity: type only the key details here, then attach the full activity document.</div>
+
       <div style="${_pe2.editingActivity ? 'display:none;' : ''}">
-        <h4 style="margin:0 0 8px;font-size:14px;color:#1f2937;">1. Milestone and activity dates</h4>
+        <h4 style="margin:0 0 8px;font-size:14px;color:#1f2937;">1. Select activity categories</h4>
         <p style="font-size:12px;color:#6b7280;margin:0 0 8px;">Choose a schedule milestone first. You can also create an activity without a milestone.</p>
         <label style="${_peLabelStyle()}">Schedule milestone</label>
         <select id="pe2-milestone" style="${_peInputStyle()}">
@@ -25381,7 +25430,7 @@ function _pe2FormHtml() {
         <input id="pe2-title" type="text" placeholder="e.g. Excavation of grid B foundation" style="${_peInputStyle()}padding:10px 12px;font-size:14px;"/>
       </div>
       <div>
-        <label style="${_peLabelStyle()}">Scope</label>
+        <label id="pe2-desc-label" style="${_peLabelStyle()}">Scope</label>
         <textarea id="pe2-desc" placeholder="Scope and objectives" style="width:100%;min-height:64px;padding:10px 12px;border:1px solid #d1d5db;border-radius:8px;font-size:14px;resize:vertical;box-sizing:border-box;"></textarea>
       </div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
@@ -25390,7 +25439,7 @@ function _pe2FormHtml() {
       </div>
 
       <div>
-        <h4 style="margin:0 0 8px;font-size:14px;color:#1f2937;">3. How will progress be measured?</h4>
+        <h4 id="pe2-measure-title" style="margin:0 0 8px;font-size:14px;color:#1f2937;">3. How will progress be measured?</h4>
         ${_pe2.editingActivity ? '<p style="font-size:11px;color:#6b7280;margin:0 0 8px;">The measure, amount, and unit can only change before reports or execution entries exist.</p>' : ''}
         <label style="${_peLabelStyle()}">How is progress measured? *</label>
         <select id="pe2-type" style="${_peInputStyle()}">
@@ -25403,9 +25452,16 @@ function _pe2FormHtml() {
         <div id="pe2-unit-wrap"></div>
       </div>
 
-      <div>
+      <div id="pe2-donewhen-box">
         <label style="${_peLabelStyle()}">Done when</label>
         <input id="pe2-donewhen" type="text" placeholder="The agreed finish condition, e.g. levels confirmed within tolerance" style="${_peInputStyle()}"/>
+      </div>
+
+      <div id="pe2-doc-box" style="display:none;border:2px dashed #007B8A;border-radius:10px;background:#f0fdfa;padding:14px;">
+        <label for="pe2-document" style="${_peLabelStyle()}">Activity document (PDF) *</label>
+        <p style="font-size:12px;color:#475569;margin:0 0 8px;">The full description that readers use to understand this activity: scope, method, drawings and finish conditions. Maximum 10 MB.</p>
+        ${_pe2.editingActivity?.activity?.linked_file_url ? `<p style="font-size:12px;margin:0 0 6px;"><a href="${escapeHtml(_pe2.editingActivity.activity.linked_file_url)}" target="_blank" rel="noopener">${escapeHtml(_pe2.editingActivity.activity.linked_file_name || 'Current document')}</a></p>` : ''}
+        <input id="pe2-document" type="file" accept="application/pdf,.pdf" style="font-size:13px;"/>
       </div>
 
       <div id="pe2-resources-box" style="border:1px solid #e5e7eb;border-radius:8px;padding:12px;">
@@ -25416,14 +25472,14 @@ function _pe2FormHtml() {
       </div>
 
       <div style="${_pe2.editingActivity ? 'display:none;' : ''}">
-        <label style="${_peLabelStyle()}">Attachments (optional)</label>
+        <label id="pe2-attach-label" style="${_peLabelStyle()}">Attachments (optional)</label>
         <input id="pe2-attachments" type="file" multiple style="font-size:13px;color:#374151;"/>
         <div id="pe2-files" style="margin-top:6px;"></div>
       </div>
 
-      <div style="border-top:1px solid #e5e7eb;padding-top:12px;">
+      <div id="pe2-step-tasks" style="border-top:1px solid #e5e7eb;padding-top:12px;">
         <div style="display:flex;align-items:center;justify-content:space-between;">
-          <h4 style="margin:0;font-size:14px;color:#1f2937;">${_pe2.editingActivity ? '' : '4. Task sheet'}</h4>
+          <h4 id="pe2-tasks-title" style="margin:0;font-size:14px;color:#1f2937;">${_pe2.editingActivity ? '' : '4. Task sheet'}</h4>
           <span id="pe2-total" style="font-size:12px;font-weight:600;"></span>
         </div>
         <div id="pe2-report-template-wrap" style="${_pe2.reportMode === 'pdf' ? 'margin-top:8px;' : 'display:none;margin-top:8px;'}">
@@ -25445,6 +25501,8 @@ function _pe2FormHtml() {
     </div>
     <div style="flex-shrink:0;padding:16px 20px;border-top:1px solid #e5e7eb;background:#fff;display:flex;gap:12px;">
       ${_pe2.editingActivity?.can_delete_activity ? `<button type="button" id="pe2-delete" style="padding:12px;font-size:13px;font-weight:700;background:#fff1f2;color:#991b1b;border:1px solid #fecaca;border-radius:8px;cursor:pointer;">Delete</button>` : ''}
+      ${_pe2.editingActivity ? '' : `<button type="button" id="pe2-back" style="flex:1;padding:12px;font-size:14px;font-weight:700;background:#fff;color:#007B8A;border:1px solid #007B8A;border-radius:8px;cursor:pointer;">Back</button>
+      <button type="button" id="pe2-next" style="flex:1;padding:12px;font-size:14px;font-weight:700;background:#007B8A;color:#fff;border:none;border-radius:8px;cursor:pointer;">Next</button>`}
       <button type="button" id="pe2-save" style="flex:1;padding:12px;font-size:14px;font-weight:700;background:#007B8A;color:#fff;border:none;border-radius:8px;cursor:pointer;">${_pe2.editingActivity ? 'Save changes' : 'Create activity'}</button>
       <button type="button" onclick="collapseGrayPart()" style="flex:1;padding:12px;font-size:14px;font-weight:700;background:#f5f5f5;color:#333;border:1px solid #ddd;border-radius:8px;cursor:pointer;">Cancel</button>
     </div>
@@ -25701,6 +25759,10 @@ function _pe2Wire() {
   _pe2RenderMeasure();
   _pe2RenderTasks();
   _pe2SyncResources();
+  _pe2Layout();
+  $('pe2-next')?.addEventListener('click', () => _pe2GoTo(2));
+  $('pe2-back')?.addEventListener('click', () => _pe2GoTo(1));
+  $('pe2-document').addEventListener('change', (event) => { _pe2.documentFile = event.target.files?.[0] || null; });
   _pe2MilestoneNote();
 
   const resourceRows = $('pe2-resource-rows');
@@ -25723,6 +25785,7 @@ function _pe2Wire() {
     _pe2.reportMode = event.target.value;
     $('pe2-report-template-wrap').style.display = event.target.value === 'pdf' ? 'block' : 'none';
     _pe2SyncResources();
+    _pe2Layout();
   });
   $('pe2-report-template').addEventListener('change', (event) => {
     _pe2.reportTemplateFile = event.target.files?.[0] || null;
@@ -25820,12 +25883,14 @@ function _pe2Wire() {
 }
 
 // ── submit ───────────────────────────────────────────────────────────────────
-function _pe2Problem() {
+function _pe2Problem(firstPageOnly = false) {
   const v = (id) => (document.getElementById(id)?.value || '').trim();
   if (!v('pe2-title')) return 'Activity title is required.';
   if (!v('pe2-start') || !v('pe2-end')) return 'Start and end dates are required.';
   if (v('pe2-end') < v('pe2-start')) return 'The end date cannot be before the start date.';
-  if (_pe2.reportMode === 'pdf' && !_pe2.reportTemplateFile &&
+  if (_pe2.reportMode === 'pdf' && !_pe2.editingActivity && !_pe2.documentFile)
+    return 'Attach the activity document (PDF).';
+  if (!firstPageOnly && _pe2.reportMode === 'pdf' && !_pe2.reportTemplateFile &&
       !_pe2.editingActivity?.activity?.report_template_id)
     return 'Upload a blank PDF report template or choose the system report form.';
   if (_pe2.editingActivity) {
@@ -25841,6 +25906,7 @@ function _pe2Problem() {
     if (!(Number(v('pe2-qty')) > 0)) return 'The planned amount must be above 0.';
     if (!v('pe2-unit')) return _pe2.type === 'count' ? 'Say what is counted.' : 'Please select a unit.';
   }
+  if (firstPageOnly) return null;
   if (_pe2.tasks.length > 1 && _pe2WeightTotal(_pe2.tasks.map((t) => t.weight)) !== 100) return 'Task weights must add up to 100%.';
   for (const [i, t] of _pe2.tasks.entries()) {
     if (!t.title.trim()) return `Task ${i + 1} needs a title.`;
@@ -25898,6 +25964,7 @@ function _pe2Payload(confirmReplace) {
     if (task.report_mode === 'pdf' && task.report_template_file)
       form.append('task_report_templates', task.report_template_file, task.report_template_file.name);
   }
+  if (_pe2.reportMode === 'pdf' && _pe2.documentFile) form.append('linked_file', _pe2.documentFile, _pe2.documentFile.name);
   for (const file of _pe2.files || []) form.append('attachments', file, file.name);
   if (confirmReplace) form.append('confirm_replace_manual', 'true');
   return form;
