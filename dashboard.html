@@ -5235,6 +5235,10 @@ const OPA_FR = Object.assign(Object.create(null), {
   "Task start date *": "Date de début de la tâche *",
   "Task end date *": "Date de fin de la tâche *",
   "Required priority *": "Priorité requise *",
+  "Priority (optional)": "Priorité (facultatif)",
+  "Certification": "Certification",
+  "How much of the activity this task represents.": "La part de l'activité que représente cette tâche.",
+  "Share %: How much of the activity this task represents.": "Part % : la part de l'activité que représente cette tâche.",
   "What is counted *": "Ce qui est compté *",
   "Select unit": "Sélectionner l'unité",
   "⚠️ No project selected. Please select a project first.": "⚠️ Aucun projet sélectionné. Veuillez d'abord sélectionner un projet.",
@@ -19080,7 +19084,26 @@ async function _wcRenderTaskCardExtras(task, container, leader, entries = []) {
         const button = event.currentTarget;
         button.disabled = true;
         try {
-          await _wcDownloadTaskPdf(task, own, data.checklists || [], { location, memberNames, scopeNote: leader ? '' : 'This report includes only the reports you submitted.' });
+          const packageChoice = await _peChooseReportPdfPackage({
+            title: 'Download task report',
+            appendItems: task.effective_report_mode === 'pdf'
+              ? own.filter((entry) => entry.validation_status === 'approved'
+                && /\.pdf(?:$|[?#])/i.test(String(entry.attachment_name || entry.attachment_url || ''))
+                && _safeHttpsUrl(entry.attachment_url))
+                .map((entry) => ({
+                  title: task.title || 'Task report',
+                  report_date: String(entry.report_date || '').slice(0, 10),
+                  file_name: entry.attachment_name || 'Completed task report.pdf',
+                  file_url: entry.attachment_url,
+                }))
+              : [],
+            appendLabel: 'Select completed PDFs to append after the generated task summary.',
+          });
+          if (!packageChoice) return;
+          await _wcDownloadTaskPdf(task, own, data.checklists || [], {
+            location, memberNames, scopeNote: leader ? '' : 'This report includes only the reports you submitted.',
+            appendPdfs: packageChoice.appendItems,
+          });
         } catch (error) {
           console.error('Task PDF export failed:', error);
           _wcSetTaskCardMessage(task.id, error.message || 'Could not download the task report.', true);
@@ -21761,7 +21784,7 @@ async function _wcOpenCreateForm(taskId = null, taskForEdit = null) {
         </div>
 
         <div style="max-width:260px;">
-          <label style="display:block;font-size:11px;font-weight:600;color:#6b7280;text-transform:uppercase;letter-spacing:.5px;margin-bottom:5px;">Priority *</label>
+          <label style="display:block;font-size:11px;font-weight:600;color:#6b7280;text-transform:uppercase;letter-spacing:.5px;margin-bottom:5px;">Priority (optional)</label>
           <select id="wc-cr-priority" style="width:100%;padding:9px 10px;border:1px solid var(--field-border);border-radius:var(--field-radius);font-size:13px;background:#fff;">
             <option value="low">Low</option><option value="normal" selected>Normal</option><option value="high">High</option>
           </select>
@@ -21813,6 +21836,7 @@ async function _wcOpenCreateForm(taskId = null, taskForEdit = null) {
           <label style="display:block;font-size:11px;font-weight:600;color:#6b7280;text-transform:uppercase;letter-spacing:.5px;margin-bottom:5px;">Share of activity (%)</label>
           <input type="number" id="wc-cr-share" min="0.01" max="100" step="0.01" value="50"
             style="width:120px;padding:9px 10px;border:1px solid var(--field-border);border-radius:var(--field-radius);font-size:14px;box-sizing:border-box;"/>
+          <p style="font-size:11px;color:#6b7280;margin:4px 0 0;">How much of the activity this task represents.</p>
           <p id="wc-cr-share-note" style="font-size:11px;color:#6b7280;margin:4px 0 0;">The activity’s task shares will be rebalanced to total 100%.</p>
         </div>
           </div>
@@ -23153,7 +23177,89 @@ function _peActivityReportHtml(report) {
     </div>`;
 }
 
-async function _peDownloadActivityReportPdf(report) {
+function _peChooseReportPdfPackage({ title, baseItems = [], appendItems = [], appendLabel }) {
+  const validBase = baseItems.filter((item) => item && _safeHttpsUrl(item.file_url));
+  const validAppend = appendItems.filter((item) => item && _safeHttpsUrl(item.file_url));
+  if (!validAppend.length) return Promise.resolve({ baseItems: validBase, appendItems: [] });
+  const baseHtml = validBase.length
+    ? `<div style="margin-bottom:12px;padding:10px;border:1px solid #dbe3ec;border-radius:8px;background:#f8fafc;">
+        <strong style="font-size:12px;">Included in this download</strong>
+        ${validBase.map((item) => `<div style="margin-top:5px;font-size:12px;color:#475569;">${escapeHtml(item.file_name || 'Planned activity PDF')}</div>`).join('')}
+      </div>`
+    : '<p style="font-size:12px;color:#64748b;">The generated progress summary will be included.</p>';
+  const appendHtml = validAppend.map((item, index) => `
+    <label style="display:flex;align-items:flex-start;gap:8px;padding:8px 0;border-top:1px solid #e2e8f0;font-size:12px;color:#334155;">
+      <input type="checkbox" data-pdf-appendix-index="${index}" style="margin-top:2px;">
+      <span><strong>${escapeHtml(item.task_title || item.title || 'Task report')}</strong>
+        <span style="display:block;color:#64748b;">${escapeHtml(item.report_date || '')}${item.file_name ? ` · ${escapeHtml(item.file_name)}` : ''}</span></span>
+    </label>`).join('');
+  const body = `${baseHtml}
+    <p style="font-size:12px;color:#475569;margin:0 0 8px;">${escapeHtml(appendLabel)}</p>
+    <label style="display:flex;align-items:center;gap:7px;margin-bottom:4px;font-size:11px;color:#64748b;">
+      <input type="checkbox" data-pdf-appendix-select-all> Select all
+    </label>
+    <div style="max-height:300px;overflow:auto;">${appendHtml}</div>`;
+  const foot = '<button type="button" class="dc-btn" data-pdf-package-cancel>Cancel</button><button type="button" class="dc-btn dc-btn--primary" data-pdf-package-download>Download combined PDF</button>';
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      modal.close();
+      resolve(value);
+    };
+    const modal = _dcModal(title, body, {
+      foot,
+      onClose: () => { if (!settled) { settled = true; resolve(null); } },
+    });
+    const checkboxes = [...modal.body.querySelectorAll('[data-pdf-appendix-index]')];
+    modal.body.querySelector('[data-pdf-appendix-select-all]')?.addEventListener('change', (event) => {
+      checkboxes.forEach((checkbox) => { checkbox.checked = event.target.checked; });
+    });
+    modal.foot.querySelector('[data-pdf-package-cancel]')?.addEventListener('click', () => finish(null));
+    modal.foot.querySelector('[data-pdf-package-download]')?.addEventListener('click', () => {
+      const selected = checkboxes
+        .filter((checkbox) => checkbox.checked)
+        .map((checkbox) => validAppend[Number(checkbox.dataset.pdfAppendixIndex)])
+        .filter(Boolean);
+      finish({ baseItems: validBase, appendItems: selected });
+    });
+  });
+}
+
+async function _peAppendReportPdfs(pdfDoc, items) {
+  for (const item of items || []) {
+    const url = _safeHttpsUrl(item.file_url);
+    if (!url) throw new Error(`The PDF link for ${item.file_name || 'a report'} is not available.`);
+    const response = await fetch(url, { mode: 'cors' });
+    if (!response.ok) throw new Error(`Could not load ${item.file_name || 'a report PDF'} (HTTP ${response.status}).`);
+    const source = await window.PDFLib.PDFDocument.load(await response.arrayBuffer(), { ignoreEncryption: true });
+    const pages = await pdfDoc.copyPages(source, source.getPageIndices());
+    if (!pages.length) throw new Error(`${item.file_name || 'A report PDF'} has no pages.`);
+    const divider = pdfDoc.addPage();
+    divider.setSize(595.28, 841.89);
+    const font = await pdfDoc.embedFont(window.PDFLib.StandardFonts.HelveticaBold);
+    const title = String(item.task_title || item.title || 'Supporting report');
+    divider.drawText(title.slice(0, 100), { x: 42, y: 790, size: 16, font });
+    divider.drawText(`${item.report_date ? `${item.report_date} · ` : ''}${String(item.file_name || 'Completed report').slice(0, 110)}`,
+      { x: 42, y: 765, size: 10, font: await pdfDoc.embedFont(window.PDFLib.StandardFonts.Helvetica) });
+    for (const page of pages) pdfDoc.addPage(page);
+  }
+}
+
+async function _peActivityReportPackage(report) {
+  const planned = report?.activity?.planned_pdf;
+  const plannedItems = planned ? [{ ...planned, title: 'Planned activity document' }] : [];
+  const taskReports = Array.isArray(report?.completed_report_pdfs) ? report.completed_report_pdfs : [];
+  return _peChooseReportPdfPackage({
+    title: 'Download activity report',
+    baseItems: plannedItems,
+    appendItems: taskReports,
+    appendLabel: 'Select completed task-report PDFs to add after the activity summary and planned activity document.',
+  });
+}
+
+async function _peDownloadActivityReportPdf(report, packageItems = []) {
   if (!window.PDFLib) throw new Error('The PDF library is unavailable. Reload the page and try again.');
   const { PDFDocument, StandardFonts, rgb } = window.PDFLib;
   const activity = (report && report.activity) || {};
@@ -23266,6 +23372,62 @@ async function _peDownloadActivityReportPdf(report) {
     y = bottom - 28;
     if (!model.hasHistory) write(`No dated ${model.label.toLowerCase()} history available yet.`, { size: 8, color: muted });
   };
+  const drawDailyLogTable = () => {
+    const entries = Array.isArray(report?.daily_log) ? report.daily_log : [];
+    if (!entries.length) {
+      write('No approved work has been logged yet.', { size: 8, color: muted });
+      return;
+    }
+    const columns = [
+      { title: 'Date', width: 58 },
+      { title: 'Task / reporter', width: 104 },
+      { title: 'Work summary', width: 192 },
+      { title: 'Done', width: 72 },
+      { title: 'Running total', width: 85 },
+    ];
+    const tableX = 42, tableWidth = columns.reduce((sum, column) => sum + column.width, 0);
+    const drawHeader = () => {
+      page.drawRectangle({ x: tableX, y: y - 18, width: tableWidth, height: 18, color: rgb(0.92, 0.95, 0.96) });
+      let x = tableX;
+      for (const column of columns) {
+        page.drawText(column.title, { x: x + 4, y: y - 12, size: 7, font: bold, color: muted });
+        x += column.width;
+      }
+      y -= 18;
+    };
+    if (y - 30 < 58) addPage();
+    drawHeader();
+    entries.forEach((entry, index) => {
+      const values = [
+        entry.date || '—',
+        `${entry.task_title || 'Task'}${entry.reported_by_name ? ` / ${entry.reported_by_name}` : ''}`,
+        entry.work_done || 'No work details',
+        entry.quantity == null ? '—' : `${entry.quantity}${unit ? ` ${unit}` : ''}`,
+        entry.running_total == null ? '—' : `${entry.running_total}${unit ? ` ${unit}` : ''}`,
+      ];
+      const cellLines = values.map((value, cellIndex) =>
+        wrap(value, 7, font, columns[cellIndex].width - 8));
+      const rowHeight = Math.max(19, ...cellLines.map((lines) => lines.length * 9 + 8));
+      if (y - rowHeight < 58) {
+        addPage();
+        drawHeader();
+      }
+      if (index % 2 === 1)
+        page.drawRectangle({ x: tableX, y: y - rowHeight, width: tableWidth, height: rowHeight, color: rgb(0.98, 0.99, 0.99) });
+      page.drawRectangle({ x: tableX, y: y - rowHeight, width: tableWidth, height: rowHeight, borderColor: rgb(0.86, 0.89, 0.92), borderWidth: 0.45 });
+      let x = tableX;
+      cellLines.forEach((lines, cellIndex) => {
+        lines.forEach((line, lineIndex) => {
+          page.drawText(line, { x: x + 4, y: y - 11 - lineIndex * 9, size: 7, font, color: ink });
+        });
+        x += columns[cellIndex].width;
+        if (cellIndex < columns.length - 1)
+          page.drawLine({ start: { x, y }, end: { x, y: y - rowHeight }, thickness: 0.4, color: rgb(0.86, 0.89, 0.92) });
+      });
+      y -= rowHeight;
+    });
+    y -= 8;
+  };
   addPage();
   write(activity.title || 'Activity report', { size: 19, face: bold, gap: 8 });
   write(`As of ${report?.as_of_date || 'today'}`, { size: 9, color: muted });
@@ -23283,6 +23445,8 @@ async function _peDownloadActivityReportPdf(report) {
   } else {
     heading('Summary and numbers');
     write(`Claimed: ${Number(progress.claimed_pct) || 0}%  |  Certified: ${Number(progress.certified_pct) || 0}%  |  Variance: ${Number(progress.variance_pct) || 0}%`);
+    const reportCounts = report?.report_counts || {};
+    write(`Task reports: ${Number(reportCounts.approved) || 0} approved  |  ${Number(reportCounts.rejected) || 0} rejected  |  ${Number(reportCounts.pending) || 0} pending`);
     write(`Dates: ${activity.start_date || '—'} to ${activity.end_date || '—'}  |  Status: ${activity.status || '—'}`);
     write(`Milestone: ${activity.milestone?.title || '—'}  |  Scope: ${activity.description || 'No scope description provided.'}`);
     const needs = report?.needs_verification;
@@ -23298,8 +23462,7 @@ async function _peDownloadActivityReportPdf(report) {
     write(`Claimed: ${qtyText(quantities.claimed)}  |  Certified: ${qtyText(quantities.certified)}  |  Claimed not certified: ${qtyText(quantities.claimed_not_certified)}`);
     write(`Planned: ${qtyText(quantities.planned)}  |  Remaining: ${qtyText(quantities.remaining)}`);
     heading('Daily log');
-    for (const entry of report?.daily_log || [])
-      write(`${entry.date || 'Date'} · ${entry.task_title || 'Task'} · ${entry.reported_by_name || 'Team member'}: ${entry.work_done || 'No work details'}${entry.quantity != null ? `; completed ${entry.quantity}${unit ? ` ${unit}` : ''}, running total ${entry.running_total ?? 0}${unit ? ` ${unit}` : ''}` : ''}`, { indent: 8 });
+    drawDailyLogTable();
     heading('Planned versus used resources');
     for (const row of report?.resources?.rows || [])
       write(`${row.type || 'Resource'} — ${row.name || ''}: planned ${row.planned_quantity ?? '—'} ${row.unit || ''}, used ${row.used_quantity ?? 0} ${row.unit || ''}${row.planned_hours != null || row.used_hours != null ? `; hours ${row.used_hours ?? 0} used of ${row.planned_hours ?? '—'} planned` : ''}${row.linked === false ? ' (unplanned)' : ''}`, { indent: 8 });
@@ -23364,6 +23527,7 @@ async function _peDownloadActivityReportPdf(report) {
     currentPage.drawText(`${index + 1} / ${pages.length}`, { x: 500, y: 24, size: 8, font, color: muted });
     currentPage.drawText(`Generated ${report?.generated_at ? String(report.generated_at).slice(0, 10) : new Date().toISOString().slice(0, 10)}`, { x: 42, y: 24, size: 8, font, color: muted });
   });
+  await _peAppendReportPdfs(pdfDoc, packageItems);
   const bytes = await pdfDoc.save();
   const blob = new Blob([bytes], { type: 'application/pdf' });
   const url = URL.createObjectURL(blob);
@@ -23872,6 +24036,7 @@ async function _wcDownloadTaskPdf(task, entries, checklists, options = {}) {
     pg.drawText(label, { x: LEFT + WIDTH - font.widthOfTextAtSize(label, 7), y: 36, size: 7, font, color: C.muted });
   });
 
+  await _peAppendReportPdfs(pdfDoc, options.appendPdfs || []);
   const bytes = await pdfDoc.save();
   const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
   const anchor = document.createElement('a');
@@ -24034,7 +24199,7 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
     // The client has nothing to put in a Work tab, so the tab is not offered at all.
     ...(clientView ? [] : [['work', 'Work', hideTasksTab ? 0 : tasks.length]]),
     ...(canCertify ? [[viewerSide === 'Consultant' ? 'verify-work' : 'certification',
-      viewerSide === 'Consultant' ? 'Verify' : 'Review', pendingReviewCount, true]] : []),
+      'Certification', pendingReviewCount, true]] : []),
   ];
   const filesCount = reportFiles.length || attachments.length + (activity.linked_file_name ? 1 : 0);
   // Older saved tab keys (tasks, progress) now live inside the Work tab.
@@ -24736,7 +24901,9 @@ function _peWireActivityCard(recordId, card, cachedRecord, verificationData) {
       previewPane.querySelectorAll('[data-pe-download-report]').forEach(button => button.addEventListener('click', async () => {
         button.disabled = true;
         try {
-          await _peDownloadActivityReportPdf(report);
+          const packageChoice = await _peActivityReportPackage(report);
+          if (!packageChoice) return;
+          await _peDownloadActivityReportPdf(report, [...packageChoice.baseItems, ...packageChoice.appendItems]);
         } catch (error) {
           console.error('Report PDF export failed:', error);
           _peShowActivityNotice(recordId, 'Could not download the PDF for this activity.', true);
@@ -25258,7 +25425,9 @@ function _peWireActivityCard(recordId, card, cachedRecord, verificationData) {
     button.disabled = true;
     try {
       const report = await ensureActivityReport();
-      await _peDownloadActivityReportPdf(report);
+      const packageChoice = await _peActivityReportPackage(report);
+      if (!packageChoice) return;
+      await _peDownloadActivityReportPdf(report, [...packageChoice.baseItems, ...packageChoice.appendItems]);
     } catch (err) {
       console.error('Report PDF export failed:', err);
       _peShowActivityNotice(recordId, 'Could not download the PDF for this activity.', true);
@@ -25690,6 +25859,7 @@ function _pe2TasksHtml() {
             <input data-task-weight="${i}" type="number" min="0.01" max="100" step="0.01" value="${t.weight}" ${many ? '' : 'readonly'} style="${_peInputStyle()}"/></div>
           <button type="button" data-task-del="${i}" ${many ? '' : 'disabled'} title="Remove task" style="border:none;background:none;cursor:pointer;color:#6b7280;font-size:16px;">Remove</button>
         </div>
+        <p style="font-size:11px;color:#6b7280;margin:4px 0 0;">Share %: How much of the activity this task represents.</p>
         <div style="margin-top:10px;"><label style="${_peLabelStyle()}">Assigned to *</label><div style="max-height:150px;overflow:auto;">${members}</div></div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px;">
           <div><label style="${_peLabelStyle()}">Task start date *</label>
@@ -25697,6 +25867,8 @@ function _pe2TasksHtml() {
           <div><label style="${_peLabelStyle()}">Task end date *</label>
             <input data-task-end="${i}" type="date" value="${escapeHtml(t.end_date || activityEnd)}" min="${escapeHtml(t.start_date || activityStart)}" max="${escapeHtml(activityEnd)}" style="${_peInputStyle()}"/></div>
         </div>
+        <details style="margin-top:10px;"${t.instructions || t.priority !== 'normal' || t.report_mode === 'pdf' || t.report_mode === 'system' || Object.values(t.location || {}).some(Boolean) ? ' open' : ''}>
+          <summary style="cursor:pointer;font-size:13px;font-weight:600;">More options</summary>
         <div style="margin-top:10px;"><label style="${_peLabelStyle()}">Instructions for the team (optional)</label>
           <textarea data-task-instructions="${i}" placeholder="What should the team know?" style="width:100%;min-height:54px;padding:9px 10px;border:1px solid #d1d5db;border-radius:8px;font-size:13px;resize:vertical;box-sizing:border-box;">${escapeHtml(t.instructions)}</textarea></div>
         <details style="margin-top:10px;"${Object.values(t.location || {}).some(Boolean) ? ' open' : ''}>
@@ -25705,7 +25877,7 @@ function _pe2TasksHtml() {
             ${['block','floor','zone','grid','drawing'].map((key) => `<input data-task-location="${i}:${key}" maxlength="150" value="${escapeHtml(t.location?.[key] || '')}" placeholder="${key[0].toUpperCase()+key.slice(1)}" style="${_peInputStyle()}"/>`).join('')}
           </div>
         </details>
-        <div style="margin-top:10px;max-width:260px;"><label style="${_peLabelStyle()}">Required priority *</label>
+        <div style="margin-top:10px;max-width:260px;"><label style="${_peLabelStyle()}">Priority (optional)</label>
           <select data-task-priority="${i}" style="${_peInputStyle()}">
             <option value="low"${t.priority === 'low' ? ' selected' : ''}>Low</option>
             <option value="normal"${t.priority === 'normal' ? ' selected' : ''}>Normal</option>
@@ -25726,6 +25898,7 @@ function _pe2TasksHtml() {
             <span data-task-template-name="${i}" style="display:block;font-size:11px;color:#64748b;margin-top:4px;">${escapeHtml(t.report_template_file?.name || '')}</span>
           </div>
         </div>
+        </details>
         ${measured ? `<div data-task-target="${i}" style="font-size:12px;color:#4b5563;margin-top:8px;">${target != null ? `Calculated target: ${target} ${escapeHtml(unit)}` : 'The target is calculated from the planned amount and task share.'}</div>` : ''}
         ${stages}
       </div>`;
