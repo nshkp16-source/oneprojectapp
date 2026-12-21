@@ -1580,6 +1580,10 @@
     .meeting-form-heading { margin: 8px 0 4px; color: var(--text); font-size: 22px; }
     .meeting-form-section { margin: 16px 0; padding: 16px 18px; border: 1px solid #dce5e8; border-radius: 10px; background: #fff; box-shadow: 0 1px 3px rgba(15,23,42,.04); }
     .meeting-form-section h4 { margin: 0 0 12px; color: #23434a; font-size: 14px; }
+    .meeting-step-nav { display:flex; gap:6px; flex-wrap:wrap; margin:12px 0; }
+    .meeting-step-nav button { border:1px solid #cbd5e1; border-radius:6px; padding:6px 9px; background:#fff; color:#334155; cursor:pointer; }
+    .meeting-step-nav button[aria-current="step"] { border-color:#007B8A; background:#ecfeff; color:#075e68; font-weight:700; }
+    .meeting-step-status { margin:10px 0 0; color:#0f5962; font-size:13px; font-weight:700; }
     .meeting-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 18px; }
     .meeting-form-grid .form-group { min-width: 0; padding: 0; border: 0; }
     .meeting-plan-form .form-group > label { display: block; margin: 0 0 6px; color: #334e58; font-size: 13px; font-weight: 650; }
@@ -12845,8 +12849,105 @@ function setMeetingFieldError(id, message) {
   if (error) error.textContent = message || '';
 }
 
+function clearMeetingFormErrors() {
+  ['mType','mTitle','mPurpose','mDateTime','mEndTime','mTimeZone','mLocation','mVirtualLink',
+    'mParticipants','mAgenda','mChairperson','mMinuteTaker','mRecurrenceEnd'].forEach(id => setMeetingFieldError(id, ''));
+}
+
+let meetingFormStep = 0;
+let meetingFormIsEditing = false;
+
+function setMeetingFormStep(step) {
+  const form = document.querySelector('.meeting-plan-form');
+  if (!form) return;
+  const sections = Array.from(form.querySelectorAll('.meeting-form-section'));
+  meetingFormStep = Math.max(0, Math.min(step, sections.length - 1));
+  sections.forEach((section, index) => { section.hidden = index !== meetingFormStep; });
+  const status = document.getElementById('meetingStepStatus');
+  if (status) status.textContent = t(`Step ${meetingFormStep + 1} of ${sections.length}`);
+  const stepLabels = ['Meeting details', 'When and where', 'Participants and roles', 'Agenda', 'Attachments and references'];
+  form.querySelectorAll('[data-meeting-step]').forEach(button => {
+    const index = Number(button.dataset.meetingStep);
+    button.textContent = `${index + 1}. ${t(stepLabels[index])}`;
+  });
+  const back = document.getElementById('meetingStepBack');
+  const next = document.getElementById('meetingStepNext');
+  if (back) back.hidden = meetingFormIsEditing || meetingFormStep === 0;
+  if (next) next.hidden = meetingFormIsEditing || meetingFormStep === sections.length - 1;
+  const schedule = document.getElementById('savePlanMeetingBtn');
+  if (schedule) schedule.hidden = !meetingFormIsEditing && meetingFormStep !== sections.length - 1;
+  const preview = document.getElementById('previewMeetingBtn');
+  if (preview) preview.hidden = meetingFormStep !== sections.length - 1;
+  form.querySelectorAll('[data-meeting-step]').forEach(button => {
+    const active = Number(button.dataset.meetingStep) === meetingFormStep;
+    button.setAttribute('aria-current', active ? 'step' : 'false');
+  });
+  form.scrollTop = 0;
+}
+
+function validateMeetingForm() {
+  const type = document.getElementById('mType').value;
+  const title = document.getElementById('mTitle').value.trim();
+  const purposeText = document.getElementById('mPurpose').textContent.trim();
+  const dateTime = document.getElementById('mDateTime').value;
+  const endTime = document.getElementById('mEndTime').value;
+  const timeZone = document.getElementById('mTimeZone').value.trim();
+  const location = document.getElementById('mLocation').value.trim();
+  const virtualLink = document.getElementById('mVirtualLink').value.trim();
+  const participants = getMeetingParticipants();
+  const agendaItems = readMeetingAgendaItems();
+  const dateInstant = meetingInputToInstant(dateTime, timeZone);
+  const endInstant = meetingInputToInstant(endTime, timeZone);
+  clearMeetingFormErrors();
+  if (!type) setMeetingFieldError('mType', 'Choose a meeting type.');
+  if (!title) setMeetingFieldError('mTitle', 'Enter a meeting title.');
+  if (!purposeText) setMeetingFieldError('mPurpose', 'Add a purpose or description.');
+  if (!document.getElementById('mChairperson').value.trim()) setMeetingFieldError('mChairperson', 'Enter the chairperson.');
+  if (!document.getElementById('mMinuteTaker').value.trim()) setMeetingFieldError('mMinuteTaker', 'Enter the minute-taker.');
+  if (!dateTime || !dateInstant || dateInstant <= new Date()) setMeetingFieldError('mDateTime', 'Choose a future start time in the selected time zone.');
+  if (!endTime || !endInstant || !dateInstant || endInstant <= dateInstant || endInstant - dateInstant > 12 * 60 * 60 * 1000)
+    setMeetingFieldError('mEndTime', 'End time must be after the start and within 12 hours.');
+  try { new Intl.DateTimeFormat('en', { timeZone }).format(); }
+  catch { setMeetingFieldError('mTimeZone', 'Enter a valid IANA time zone, such as Europe/London.'); }
+  if (type === 'virtual' && !/^https?:\/\/\S+$/i.test(virtualLink)) setMeetingFieldError('mVirtualLink', 'Enter a valid meeting URL.');
+  if (type !== 'virtual' && !location) setMeetingFieldError('mLocation', 'Enter the meeting location.');
+  if (!participants.length) setMeetingFieldError('mParticipants', 'Add at least one project or external participant.');
+  if (!agendaItems.length || agendaItems.some(item => !item.title || !Number.isInteger(item.duration_minutes) || item.duration_minutes < 1 || item.duration_minutes > 480))
+    setMeetingFieldError('mAgenda', 'Each agenda item needs a topic and duration from 1 to 480 minutes.');
+  if (document.getElementById('mRecurrence').value && !document.getElementById('mRecurrenceEnd').value)
+    setMeetingFieldError('mRecurrenceEnd', 'Choose an end date for the recurring meeting.');
+  return !document.querySelector('.meeting-field-error:not(:empty)');
+}
+
+function validateCurrentMeetingStep() {
+  validateMeetingForm();
+  const form = document.querySelector('.meeting-plan-form');
+  const sections = Array.from(form.querySelectorAll('.meeting-form-section'));
+  sections.forEach((section, index) => {
+    if (index === meetingFormStep) return;
+    section.querySelectorAll('.meeting-field-error').forEach(error => {
+      if (error.id.endsWith('Error')) setMeetingFieldError(error.id.slice(0, -5), '');
+    });
+  });
+  const errors = sections[meetingFormStep].querySelectorAll('.meeting-field-error:not(:empty)');
+  if (!errors.length) return true;
+  const field = sections[meetingFormStep].querySelector('.meeting-invalid, #mParticipantSearch, [data-agenda-title]');
+  field?.focus();
+  meetingToast('Please complete this step before continuing.', 'error');
+  return false;
+}
+
+function goToFirstMeetingError() {
+  const form = document.querySelector('.meeting-plan-form');
+  const section = Array.from(form.querySelectorAll('.meeting-form-section'))
+    .find(item => item.querySelector('.meeting-field-error:not(:empty)'));
+  if (section) setMeetingFormStep(Array.from(form.querySelectorAll('.meeting-form-section')).indexOf(section));
+}
+
 function renderPlanMeetingForm(context, scope, scopeValue, meeting = null) {
   const container = document.getElementById('meetingViewContainer');
+  meetingFormStep = 0;
+  meetingFormIsEditing = Boolean(meeting);
   meetingParticipantDraft = { members: [], selected: new Set(), attendance: new Map(), manual: [] };
   projectMeetingInfo = { name: localStorage.getItem('activeProjectName') || '', contract_reference: '', time_zone: '' };
   if (meeting) {
@@ -12876,6 +12977,14 @@ function renderPlanMeetingForm(context, scope, scopeValue, meeting = null) {
       <h3 class="meeting-form-heading">${meeting?.is_draft ? 'Edit meeting draft' : meeting ? 'Edit meeting' : 'Plan a meeting'}</h3>
       <p class="meeting-scope-note">${context === 'global' ? 'Project meeting · visible to project participants' : 'Side meeting · visible only to your side and its team'}</p>
       <div class="meeting-timezone-note" id="meetingProjectNote">Project: ${escapeHtml(projectMeetingInfo.name)}${projectMeetingInfo.contract_reference ? ` · Reference ${escapeHtml(projectMeetingInfo.contract_reference)}` : ''}</div>
+      <p class="meeting-step-status" id="meetingStepStatus">Step 1 of 5</p>
+      <nav class="meeting-step-nav" aria-label="Meeting form steps" ${meeting ? '' : 'hidden'}>
+        <button type="button" data-meeting-step="0">1. Details</button>
+        <button type="button" data-meeting-step="1">2. When and where</button>
+        <button type="button" data-meeting-step="2">3. Participants</button>
+        <button type="button" data-meeting-step="3">4. Agenda</button>
+        <button type="button" data-meeting-step="4">5. Attachments</button>
+      </nav>
 
       <section class="meeting-form-section">
         <h4>Meeting details</h4>
@@ -12935,7 +13044,7 @@ function renderPlanMeetingForm(context, scope, scopeValue, meeting = null) {
             <select id="mRecurrence" ${meeting ? 'disabled' : ''}><option value="">Does not repeat</option><option value="weekly">Weekly</option><option value="biweekly">Every two weeks</option><option value="monthly">Monthly</option></select>
             ${meeting ? '<small class="meeting-help">Repeat settings are fixed for an existing occurrence; create a new series to change them.</small>' : ''}</div>
           <div class="form-group" id="mRecurrenceEndGroup" hidden><label for="mRecurrenceEnd">Repeat until</label>
-            <input type="date" id="mRecurrenceEnd"><small class="meeting-help">Creates up to 52 individual meeting notices.</small></div>
+            <input type="date" id="mRecurrenceEnd"><small class="meeting-help">Creates up to 52 individual meeting notices.</small><p class="meeting-field-error" id="mRecurrenceEndError"></p></div>
         </div>
       </section>
 
@@ -12973,6 +13082,8 @@ function renderPlanMeetingForm(context, scope, scopeValue, meeting = null) {
       </section>
 
       <div class="meeting-form-actions">
+        <button type="button" class="btn" id="meetingStepBack">Back</button>
+        <button type="button" class="btn primary" id="meetingStepNext">Next</button>
         <button type="button" class="btn primary" id="savePlanMeetingBtn">${meeting ? 'Save changes and schedule' : 'Schedule meeting'}</button>
         <button type="button" class="btn" id="saveMeetingDraftBtn">Save as draft</button>
         <button type="button" class="btn" id="previewMeetingBtn">Preview notice</button>
@@ -12992,6 +13103,19 @@ function renderPlanMeetingForm(context, scope, scopeValue, meeting = null) {
     document.execCommand('insertText', false, event.clipboardData.getData('text/plain'));
   });
   form.addEventListener('click', event => {
+    const stepButton = event.target.closest('[data-meeting-step]');
+    if (stepButton && meetingFormIsEditing) {
+      setMeetingFormStep(Number(stepButton.dataset.meetingStep));
+      return;
+    }
+    if (event.target.closest('#meetingStepNext')) {
+      if (validateCurrentMeetingStep()) setMeetingFormStep(meetingFormStep + 1);
+      return;
+    }
+    if (event.target.closest('#meetingStepBack')) {
+      setMeetingFormStep(meetingFormStep - 1);
+      return;
+    }
     const commandButton = event.target.closest('[data-rich-command]');
     if (commandButton) {
       const value = commandButton.dataset.richValue;
@@ -13089,6 +13213,7 @@ function renderPlanMeetingForm(context, scope, scopeValue, meeting = null) {
     const field = document.getElementById(counter.dataset.counterFor);
     if (field) counter.textContent = `${field.matches('[contenteditable="true"]') ? field.textContent.length : field.value.length} / ${field.maxLength > 0 ? field.maxLength : counter.textContent.split('/').pop().trim()}`;
   });
+  setMeetingFormStep(0);
   renderSelectedMeetingParticipants();
   loadMeetingProjectParticipants(localStorage.getItem('activeProjectId'));
   const zones = typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : [];
@@ -13158,7 +13283,6 @@ async function savePlannedMeeting(context, scope, scopeValue, meeting = null, sa
   const type = document.getElementById('mType').value;
   const title = document.getElementById('mTitle').value.trim();
   const purposeHtml = document.getElementById('mPurpose').innerHTML.trim();
-  const purposeText = document.getElementById('mPurpose').textContent.trim();
   const dateTime = document.getElementById('mDateTime').value;
   const endTime = document.getElementById('mEndTime').value;
   const timeZone = document.getElementById('mTimeZone').value.trim();
@@ -13167,33 +13291,11 @@ async function savePlannedMeeting(context, scope, scopeValue, meeting = null, sa
   const participants = getMeetingParticipants();
   const agendaItems = readMeetingAgendaItems();
   const files = document.getElementById('mAttachments').files;
-  const dateInstant = meetingInputToInstant(dateTime, timeZone);
-  const endInstant = meetingInputToInstant(endTime, timeZone);
-  ['mType','mTitle','mPurpose','mDateTime','mEndTime','mTimeZone','mLocation','mVirtualLink','mParticipants','mAgenda','mChairperson','mMinuteTaker'].forEach(id => setMeetingFieldError(id, ''));
-  if (!saveAsDraft) {
-    if (!type) setMeetingFieldError('mType', 'Choose a meeting type.');
-    if (!title) setMeetingFieldError('mTitle', 'Enter a meeting title.');
-    if (!purposeText) setMeetingFieldError('mPurpose', 'Add a purpose or description.');
-    if (!document.getElementById('mChairperson').value.trim()) setMeetingFieldError('mChairperson', 'Enter the chairperson.');
-    if (!document.getElementById('mMinuteTaker').value.trim()) setMeetingFieldError('mMinuteTaker', 'Enter the minute-taker.');
-    if (!dateTime || !dateInstant || dateInstant <= new Date()) setMeetingFieldError('mDateTime', 'Choose a future start time in the selected time zone.');
-    if (!endTime || !endInstant || !dateInstant || endInstant <= dateInstant || endInstant - dateInstant > 12 * 60 * 60 * 1000) setMeetingFieldError('mEndTime', 'End time must be after the start and within 12 hours.');
-    try { new Intl.DateTimeFormat('en', { timeZone }).format(); }
-    catch { setMeetingFieldError('mTimeZone', 'Enter a valid IANA time zone, such as Europe/London.'); }
-    if (type === 'virtual' && !/^https?:\/\/\S+$/i.test(virtualLink)) setMeetingFieldError('mVirtualLink', 'Enter a valid meeting URL.');
-    if (type !== 'virtual' && !location) setMeetingFieldError('mLocation', 'Enter the meeting location.');
-    if (!participants.length) setMeetingFieldError('mParticipants', 'Add at least one project or external participant.');
-    if (!agendaItems.length || agendaItems.some(item => !item.title || !Number.isInteger(item.duration_minutes) || item.duration_minutes < 1 || item.duration_minutes > 480)) {
-      setMeetingFieldError('mAgenda', 'Each agenda item needs a topic and duration from 1 to 480 minutes.');
-    }
-    if (document.querySelector('.meeting-field-error:not(:empty)')) {
-      meetingToast('Please review the highlighted fields before scheduling.', 'error');
-      return;
-    }
-    if (document.getElementById('mRecurrence').value && !document.getElementById('mRecurrenceEnd').value) {
-      meetingToast('Choose an end date for the recurring meeting.', 'error');
-      return;
-    }
+  if (saveAsDraft) clearMeetingFormErrors();
+  if (!saveAsDraft && !validateMeetingForm()) {
+    goToFirstMeetingError();
+    meetingToast('Please review the highlighted fields before scheduling.', 'error');
+    return;
   }
   const btn = document.getElementById(saveAsDraft ? 'saveMeetingDraftBtn' : 'savePlanMeetingBtn');
   btn.disabled = true;
@@ -25262,40 +25364,67 @@ document.addEventListener('change', (event) => {
   }
 }, true);
 
-// Two pages for a new activity (details, then tasks) and a different layout for custom reports.
+// System activities have three steps; PDF-based activities have two.
 function _pe2Layout() {
   const el = (id) => document.getElementById(id);
   const body = el('pe2-body');
   if (!body) return;
   const custom = _pe2.reportMode === 'pdf';
+  const pages = custom ? 2 : 3;
+  _pe2.page = Math.min(_pe2.page || 1, pages);
   const show = (node, visible) => node?.toggleAttribute('data-pe2-off', !visible);
   if (!el('pe2-layout-style'))
     document.head.insertAdjacentHTML('beforeend', '<style id="pe2-layout-style">[data-pe2-off]{display:none!important}</style>');
   if (!_pe2.editingActivity) {
-    const second = _pe2.page === 2;
-    [...body.children].forEach((child) => show(child, (child.id === 'pe2-step-tasks') === second));
-    show(el('pe2-back'), second);
-    show(el('pe2-next'), !second);
-    show(el('pe2-save'), second);
+    const systemStep = {
+      'pe2-report-mode-box': 1, 'pe2-custom-note': 1, 'pe2-milestone-box': 1,
+      'pe2-activity-details': 1, 'pe2-scope-details': 1, 'pe2-dates': 1,
+      'pe2-measure-title': 2, 'pe2-measure': 2, 'pe2-donewhen-box': 2,
+      'pe2-resources-box': 2, 'pe2-attachments-box': 2, 'pe2-step-tasks': 3,
+    };
+    const customStep = {
+      'pe2-report-mode-box': 1, 'pe2-custom-note': 1, 'pe2-milestone-box': 1,
+      'pe2-activity-details': 1, 'pe2-scope-details': 1, 'pe2-dates': 1,
+      'pe2-measure': 1, 'pe2-doc-box': 1, 'pe2-attachments-box': 1, 'pe2-step-tasks': 2,
+    };
+    const stepMap = custom ? customStep : systemStep;
+    [...body.children].forEach((child) => {
+      if (child.id === 'pe2-step-indicator') return;
+      const step = stepMap[child.id];
+      show(child, step === undefined || step === _pe2.page);
+    });
+    const status = el('pe2-step-status');
+    if (status) {
+      const label = `Step ${_pe2.page} of ${pages}`;
+      status.textContent = typeof t === 'function' ? t(label) : label;
+    }
+    show(el('pe2-step-indicator'), true);
+    show(el('pe2-back'), _pe2.page > 1);
+    show(el('pe2-next'), _pe2.page < pages);
+    show(el('pe2-save'), _pe2.page === pages);
+  } else {
+    show(el('pe2-step-indicator'), false);
   }
-  const onFirst = _pe2.editingActivity || _pe2.page !== 2;
+  const onFirst = _pe2.editingActivity || _pe2.page === 1;
   show(el('pe2-custom-note'), custom && onFirst);
-  if (el('pe2-custom-note')) el('pe2-custom-note').style.display = 'block';
   if (el('pe2-doc-box')) el('pe2-doc-box').style.display = custom ? 'block' : 'none';
   show(el('pe2-measure-title'), !custom);
-  show(el('pe2-donewhen-box'), !custom && onFirst);
+  show(el('pe2-donewhen-box'), !custom);
   const text = (id, value) => { if (el(id) && el(id).textContent !== value) el(id).textContent = value; };
   text('pe2-desc-label', custom ? 'Short summary' : 'Scope');
   text('pe2-attach-label', custom ? 'Supporting files (optional)' : 'Attachments (optional)');
   if (!_pe2.editingActivity) text('pe2-tasks-title', custom ? '3. Task sheet' : '4. Task sheet');
 }
 function _pe2GoTo(page) {
-  if (page === 2) {
-    const problem = _pe2Problem(true);
+  const pages = _pe2.reportMode === 'pdf' ? 2 : 3;
+  if (page > _pe2.page) {
+    const problem = _pe2.page === 1
+      ? _pe2Problem(true)
+      : !_pe2.editingActivity && _pe2.reportMode !== 'pdf' ? _pe2MeasureProblem() : null;
     if (problem) return alert(problem);
   }
-  _pe2.page = page;
-  if (page === 2) _pe2RenderTasks();
+  _pe2.page = Math.max(1, Math.min(page, pages));
+  if (_pe2.page === pages) _pe2RenderTasks();
   _pe2Layout();
   const body = document.getElementById('pe2-body');
   if (body) body.scrollTop = 0;
@@ -25341,7 +25470,7 @@ async function _peOpenAddForm(activityId = null) {
     editingActivity = card;
   }
   _pe2 = { projectId, type: _pe2DefaultType(), milestones: (ms && ms.milestones) || [], members: (tm && tm.members) || [],
-           tasks: [_pe2NewTask()], weightsEdited: false, files: [], editingActivity,
+           tasks: [_pe2NewTask()], weightsEdited: false, files: [], editingActivity, page: 1,
            reportMode: editingActivity?.activity?.report_mode || 'system', reportTemplateFile: null };
   if (editingActivity) _pe2.type = editingActivity.activity.activity_type || 'percentage';
   expandGrayPart(_pe2FormHtml());
@@ -25399,7 +25528,11 @@ function _pe2FormHtml() {
     </div>
     <div id="pe2-body" style="flex:1;overflow-y:auto;padding:16px 20px;display:flex;flex-direction:column;gap:14px;">
 
-      <div style="border:1px solid #dbe3ec;border-radius:8px;padding:12px;">
+      <div id="pe2-step-indicator" style="border:1px solid #dbe3ec;border-radius:8px;padding:10px 12px;color:#0f5962;font-weight:700;font-size:13px;">
+        <span id="pe2-step-status">Step 1 of ${_pe2.reportMode === 'pdf' ? 2 : 3}</span>
+      </div>
+
+      <div id="pe2-report-mode-box" style="border:1px solid #dbe3ec;border-radius:8px;padding:12px;">
         <strong style="font-size:12px;color:#374151;">Progress report format</strong>
         <p style="font-size:11px;color:#64748b;margin:4px 0 8px;">The system will always collect the date, measured progress, short summary, and issues. Choose whether team members also complete the standard form or use your PDF template.</p>
         <label style="${_peLabelStyle()}">Activity report format</label>
@@ -25411,7 +25544,7 @@ function _pe2FormHtml() {
 
       <div id="pe2-custom-note" style="display:none;border-left:4px solid #007B8A;background:#f0fdfa;padding:10px 12px;font-size:13px;color:#134e4a;">Custom activity: type only the key details here, then attach the full activity document.</div>
 
-      <div style="${_pe2.editingActivity ? 'display:none;' : ''}">
+      <div id="pe2-milestone-box" style="${_pe2.editingActivity ? 'display:none;' : ''}">
         <h4 style="margin:0 0 8px;font-size:14px;color:#1f2937;">1. Select activity categories</h4>
         <p style="font-size:12px;color:#6b7280;margin:0 0 8px;">Choose a schedule milestone first. You can also create an activity without a milestone.</p>
         <label style="${_peLabelStyle()}">Schedule milestone</label>
@@ -25422,23 +25555,23 @@ function _pe2FormHtml() {
         </select>
         <p id="pe2-milestone-note" style="font-size:11px;color:#6b7280;margin:4px 0 0;min-height:14px;"></p>
       </div>
-      ${_pe2.editingActivity ? `<div style="padding:10px 12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;font-size:12px;color:#475569;">${escapeHtml(_pe2.editingActivity.activity.milestone_name ? `Linked to ${_pe2.editingActivity.activity.milestone_name}.` : 'This activity has no linked milestone.')} The task breakdown stays unchanged when you save.</div>` : ''}
+      ${_pe2.editingActivity ? `<div id="pe2-edit-note" style="padding:10px 12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;font-size:12px;color:#475569;">${escapeHtml(_pe2.editingActivity.activity.milestone_name ? `Linked to ${_pe2.editingActivity.activity.milestone_name}.` : 'This activity has no linked milestone.')} The task breakdown stays unchanged when you save.</div>` : ''}
 
-      <div>
+      <div id="pe2-activity-details">
         <h4 style="margin:0 0 8px;font-size:14px;color:#1f2937;">2. Activity details</h4>
         <label style="${_peLabelStyle()}">Activity title *</label>
         <input id="pe2-title" type="text" placeholder="e.g. Excavation of grid B foundation" style="${_peInputStyle()}padding:10px 12px;font-size:14px;"/>
       </div>
-      <div>
+      <div id="pe2-scope-details">
         <label id="pe2-desc-label" style="${_peLabelStyle()}">Scope</label>
         <textarea id="pe2-desc" placeholder="Scope and objectives" style="width:100%;min-height:64px;padding:10px 12px;border:1px solid #d1d5db;border-radius:8px;font-size:14px;resize:vertical;box-sizing:border-box;"></textarea>
       </div>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+      <div id="pe2-dates" style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
         <div><label style="${_peLabelStyle()}">Activity start date *</label><input id="pe2-start" type="date" style="${_peInputStyle()}"/></div>
         <div><label style="${_peLabelStyle()}">Activity end date *</label><input id="pe2-end" type="date" style="${_peInputStyle()}"/></div>
       </div>
 
-      <div>
+      <div id="pe2-measure-title">
         <h4 id="pe2-measure-title" style="margin:0 0 8px;font-size:14px;color:#1f2937;">3. How will progress be measured?</h4>
         ${_pe2.editingActivity ? '<p style="font-size:11px;color:#6b7280;margin:0 0 8px;">The measure, amount, and unit can only change before reports or execution entries exist.</p>' : ''}
         <label style="${_peLabelStyle()}">How is progress measured? *</label>
@@ -25471,7 +25604,7 @@ function _pe2FormHtml() {
         <button type="button" id="pe2-add-resource" style="margin-top:8px;padding:6px 10px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer;">+ Add planned resource</button>
       </div>
 
-      <div style="${_pe2.editingActivity ? 'display:none;' : ''}">
+      <div id="pe2-attachments-box" style="${_pe2.editingActivity ? 'display:none;' : ''}">
         <label id="pe2-attach-label" style="${_peLabelStyle()}">Attachments (optional)</label>
         <input id="pe2-attachments" type="file" multiple style="font-size:13px;color:#374151;"/>
         <div id="pe2-files" style="margin-top:6px;"></div>
@@ -25760,8 +25893,8 @@ function _pe2Wire() {
   _pe2RenderTasks();
   _pe2SyncResources();
   _pe2Layout();
-  $('pe2-next')?.addEventListener('click', () => _pe2GoTo(2));
-  $('pe2-back')?.addEventListener('click', () => _pe2GoTo(1));
+  $('pe2-next')?.addEventListener('click', () => _pe2GoTo((_pe2.page || 1) + 1));
+  $('pe2-back')?.addEventListener('click', () => _pe2GoTo((_pe2.page || 1) - 1));
   $('pe2-document').addEventListener('change', (event) => { _pe2.documentFile = event.target.files?.[0] || null; });
   _pe2MilestoneNote();
 
@@ -25890,9 +26023,6 @@ function _pe2Problem(firstPageOnly = false) {
   if (v('pe2-end') < v('pe2-start')) return 'The end date cannot be before the start date.';
   if (_pe2.reportMode === 'pdf' && !_pe2.editingActivity && !_pe2.documentFile)
     return 'Attach the activity document (PDF).';
-  if (!firstPageOnly && _pe2.reportMode === 'pdf' && !_pe2.reportTemplateFile &&
-      !_pe2.editingActivity?.activity?.report_template_id)
-    return 'Upload a blank PDF report template or choose the system report form.';
   if (_pe2.editingActivity) {
     if (_pe2Measured() && (!(Number(v('pe2-qty')) > 0) || !v('pe2-unit')))
       return 'The existing planned amount and unit are required.';
@@ -25902,11 +26032,14 @@ function _pe2Problem(firstPageOnly = false) {
   const milestone = _pe2.milestones.find((m) => `${m.kind === 'baseline' ? 'b' : 'a'}:${m.id}` === selected);
   if (milestone?.planned_start && v('pe2-start') < String(milestone.planned_start).slice(0, 10)) return 'The activity cannot start before the milestone.';
   if (milestone?.planned_end && v('pe2-end') > String(milestone.planned_end).slice(0, 10)) return 'The activity cannot end after the milestone.';
+  if (firstPageOnly) return _pe2.reportMode === 'pdf' ? _pe2MeasureProblem() : null;
+  if (_pe2.reportMode === 'pdf' && !_pe2.reportTemplateFile &&
+      !_pe2.editingActivity?.activity?.report_template_id)
+    return 'Upload a blank PDF report template or choose the system report form.';
   if (_pe2Measured()) {
     if (!(Number(v('pe2-qty')) > 0)) return 'The planned amount must be above 0.';
     if (!v('pe2-unit')) return _pe2.type === 'count' ? 'Say what is counted.' : 'Please select a unit.';
   }
-  if (firstPageOnly) return null;
   if (_pe2.tasks.length > 1 && _pe2WeightTotal(_pe2.tasks.map((t) => t.weight)) !== 100) return 'Task weights must add up to 100%.';
   for (const [i, t] of _pe2.tasks.entries()) {
     if (!t.title.trim()) return `Task ${i + 1} needs a title.`;
@@ -25923,6 +26056,24 @@ function _pe2Problem(firstPageOnly = false) {
     }
   }
   return null;
+}
+
+function _pe2MeasureProblem() {
+  const v = (id) => (document.getElementById(id)?.value || '').trim();
+  if (!_pe2Measured()) return null;
+  if (!(Number(v('pe2-qty')) > 0)) return 'The planned amount must be above 0.';
+  if (!v('pe2-unit')) return _pe2.type === 'count' ? 'Say what is counted.' : 'Please select a unit.';
+  return null;
+}
+
+function _pe2PageForProblem(problem) {
+  if (_pe2.reportMode === 'pdf') {
+    if (/activity document/i.test(problem) || /planned amount|counted|select a unit/i.test(problem)) return 1;
+    return 2;
+  }
+  if (/planned amount|counted|select a unit/i.test(problem)) return 2;
+  if (/task|stage|weight|assigned team member|report template/i.test(problem)) return 3;
+  return 1;
 }
 
 function _pe2Payload(confirmReplace) {
@@ -25974,7 +26125,13 @@ async function _pe2Submit(confirmReplace) {
   const btn = document.getElementById('pe2-save');
   try {
     const problem = _pe2Problem();
-    if (problem) return alert(problem);
+    if (problem) {
+      if (!_pe2.editingActivity) {
+        _pe2.page = _pe2PageForProblem(problem);
+        _pe2Layout();
+      }
+      return alert(problem);
+    }
     if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
     const editing = _pe2.editingActivity;
     const res = await _wcFetch(
