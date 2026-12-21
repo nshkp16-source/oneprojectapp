@@ -23289,12 +23289,32 @@ function _peActivityReportTaskItems(report) {
   return (Array.isArray(report?.completed_report_pdfs) ? report.completed_report_pdfs : [])
     .filter((item) => item && _safeHttpsUrl(item.file_url))
     .sort((a, b) => String(a.report_date || '').localeCompare(String(b.report_date || ''))
+      || String(a.submitted_at || '').localeCompare(String(b.submitted_at || ''))
       || Number(a.report_id || a.id || 0) - Number(b.report_id || b.id || 0));
+}
+
+function _peLatestTaskReportItems(items) {
+  const taskKey = (item) => item.task_id == null
+    ? `report:${item.report_id ?? item.id ?? item.file_url}`
+    : `task:${item.task_id}`;
+  const reportKey = (item) => String(item.report_id ?? item.id ?? item.file_url);
+  const compareReports = (a, b) => String(a.report_date || '').localeCompare(String(b.report_date || ''))
+    || String(a.submitted_at || '').localeCompare(String(b.submitted_at || ''))
+    || Number(a.report_id || a.id || 0) - Number(b.report_id || b.id || 0);
+  const latestByTask = new Map();
+  for (const item of items) {
+    const key = taskKey(item);
+    const previous = latestByTask.get(key);
+    if (!previous || compareReports(previous, item) < 0) latestByTask.set(key, item);
+  }
+  const latestReportByTask = new Map([...latestByTask].map(([key, item]) => [key, reportKey(item)]));
+  return items.filter((item) => latestReportByTask.get(taskKey(item)) === reportKey(item));
 }
 
 function _peChooseActivityReportPackage({ plannedItem, taskReports, customReports, otherFiles, onPreview }) {
   const planned = plannedItem && _safeHttpsUrl(plannedItem.file_url) ? plannedItem : null;
   const tasks = Array.isArray(taskReports) ? taskReports.filter((item) => _safeHttpsUrl(item.file_url)) : [];
+  const latestTasks = _peLatestTaskReportItems(tasks);
   const custom = Array.isArray(customReports) ? customReports.filter((item) => _safeHttpsUrl(item.file_url)) : [];
   const other = Array.isArray(otherFiles) ? otherFiles.filter((item) => _safeHttpsUrl(item.file_url)) : [];
   const taskRows = tasks.map((item, index) => `
@@ -23307,7 +23327,7 @@ function _peChooseActivityReportPackage({ plannedItem, taskReports, customReport
     <div class="rc-download-group">
       <h5>Task reports (${tasks.length})</h5>
       <div class="rc-download-choices">
-        <label class="rc-download-choice"><input type="radio" name="activity-task-report-mode" value="latest" checked><span><strong>Latest only</strong></span></label>
+        <label class="rc-download-choice"><input type="radio" name="activity-task-report-mode" value="latest" checked><span><strong>Latest report per task</strong></span></label>
         <label class="rc-download-choice"><input type="radio" name="activity-task-report-mode" value="all"><span><strong>All (${tasks.length})</strong></span></label>
         <label class="rc-download-choice"><input type="radio" name="activity-task-report-mode" value="choose"><span><strong>Let me choose</strong></span></label>
       </div>
@@ -23363,7 +23383,7 @@ function _peChooseActivityReportPackage({ plannedItem, taskReports, customReport
       const selectedTasks = mode === 'all' ? tasks
         : mode === 'choose' ? taskCheckboxes.filter((checkbox) => checkbox.checked)
           .map((checkbox) => tasks[Number(checkbox.dataset.activityTaskReportIndex)]).filter(Boolean)
-        : tasks.length ? [tasks[tasks.length - 1]] : [];
+        : latestTasks;
       const baseItems = planned && modal.body.querySelector('[data-activity-include-plan]')?.checked
         ? [{ ...planned, title: 'Planned activity document' }] : [];
       const customItems = modal.body.querySelector('[data-activity-include-custom]')?.checked ? custom : [];
@@ -24405,13 +24425,15 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
     ['overview', 'Overview'],
     // The client has nothing to put in a Work tab, so the tab is not offered at all.
     ...(clientView ? [] : [['work', 'Work', hideTasksTab ? 0 : tasks.length]]),
+    ...(!clientView && (canEditAttachments || reportFiles.length || attachments.length || activity.linked_file_name)
+      ? [['attachments', 'Attachments', reportFiles.length || attachments.length + (activity.linked_file_name ? 1 : 0)]]
+      : []),
     ...(canCertify ? [[viewerSide === 'Consultant' ? 'verify-work' : 'certification',
       'Certification', pendingReviewCount, true]] : []),
   ];
-  const filesCount = reportFiles.length || attachments.length + (activity.linked_file_name ? 1 : 0);
   // Older saved tab keys (tasks, progress) now live inside the Work tab.
   const legacyTabKeys = {
-    tasks: 'work', progress: 'work', attachments: 'overview',
+    tasks: 'work', progress: 'work', attachments: 'attachments',
     certification: viewerSide === 'Consultant' ? 'verify-work' : 'certification',
   };
   const requestedTab = legacyTabKeys[selectedTab] || selectedTab;
@@ -24480,7 +24502,21 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
     .filter((report) => isPdfFile({ file_name: report.attachment_name, file_url: report.attachment_url })
       && _safeHttpsUrl(report.attachment_url))
     .sort((a, b) => String(a.report_date || '').localeCompare(String(b.report_date || ''))
+      || String(a.submitted_at || '').localeCompare(String(b.submitted_at || ''))
       || Number(a.id) - Number(b.id)) : [];
+  const taskReportGroups = tasks.map((task, taskIndex) => ({
+    task,
+    taskIndex,
+    reports: taskReportPdfs.filter((report) => String(report.task_id) === String(task.id)),
+  })).filter((group) => group.reports.length);
+  const reportDateTime = (report) => {
+    const date = dateText(report.report_date);
+    const submitted = report.submitted_at ? new Date(report.submitted_at) : null;
+    const time = submitted && !Number.isNaN(submitted.getTime())
+      ? submitted.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+      : '';
+    return [date !== '—' ? date : '', time].filter(Boolean).join(' · ') || date;
+  };
   const previewFileButton = (file, label = 'Preview') => `<button type="button" class="rc-btn rc-btn--sm" data-ev-preview
     data-ev-url="${escapeHtml(_safeHttpsUrl(file.file_url))}" data-ev-name="${escapeHtml(file.file_name || 'Report.pdf')}"
     data-ev-mime="application/pdf">${label}</button>`;
@@ -24491,7 +24527,7 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
   const customReportRows = customReports.map((report) => {
     const url = _safeHttpsUrl(report.file_url);
     const file = { file_name: report.file_name || 'Custom report.pdf', file_url: url };
-    const summary = [dateText(report.report_date), report.summary].filter(Boolean).map(escapeHtml).join(' · ');
+    const summary = [dateText(report.report_date), file.file_name, report.summary].filter(Boolean).map(escapeHtml).join(' · ');
     const preview = url ? previewFileButton(file) : '<span style="font-size:11px;color:#b91c1c;">PDF unavailable</span>';
     const actions = canEditActivity
       ? `<button type="button" class="rc-btn rc-btn--sm rc-btn--danger" data-pe-custom-delete="${escapeHtml(String(report.id))}">Remove</button>`
@@ -24501,19 +24537,26 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
   const reportFilesOverview = `<section class="pe-panel" data-pe-report-files>
     <div class="pe-label">Report files</div>
     <div style="margin-top:7px;">
-      ${reportFileRow('Summary report', 'Progress chart and details, prepared by the system.',
+      ${reportFileRow('Activity progress report', 'Generated activity progress, chart and daily log.',
         '<button type="button" class="rc-btn rc-btn--sm" data-pe-summary-preview>Preview</button>')}
       ${plannedActivityPdf
-        ? reportFileRow(escapeHtml(plannedActivityPdf.file_name || 'Planned activity document'),
-          'Added during planning.', previewFileButton(plannedActivityPdf))
+        ? reportFileRow('Planned activity document',
+          escapeHtml(plannedActivityPdf.file_name || 'Activity plan.pdf'), previewFileButton(plannedActivityPdf))
         : reportFileRow('Planned activity document', 'No planning document attached.',
           '<span style="font-size:11px;color:#64748b;">Unavailable</span>')}
-      ${taskReportPdfs.length
-        ? taskReportPdfs.map((report) => reportFileRow(
-          `Task report · ${escapeHtml(report.task_title || 'Task')}`,
-          escapeHtml(dateText(report.report_date)),
-          previewFileButton({ file_name: report.attachment_name || 'Task report.pdf', file_url: report.attachment_url }),
-        )).join('')
+      ${taskReportGroups.length
+        ? taskReportGroups.map(({ task, taskIndex, reports: taskReports }) => `
+          <div style="padding:9px 0;border-top:1px solid #e2e8f0;">
+            <strong style="display:block;font-size:12px;color:#1e293b;">Task ${taskIndex + 1}: ${escapeHtml(task.title || 'Task')}</strong>
+            ${taskReports.map((report) => `
+              <div style="display:flex;align-items:center;gap:10px;padding:7px 0 0 12px;flex-wrap:wrap;">
+                <div style="flex:1;min-width:180px;">
+                  <div style="font-size:11px;color:#64748b;">${escapeHtml(reportDateTime(report))}</div>
+                  <div style="margin-top:2px;font-size:12px;color:#334155;overflow-wrap:anywhere;">${escapeHtml(report.attachment_name || 'Task report.pdf')}</div>
+                </div>
+                ${previewFileButton({ file_name: report.attachment_name || 'Task report.pdf', file_url: report.attachment_url })}
+              </div>`).join('')}
+          </div>`).join('')
         : reportFileRow('Task reports', 'No completed task-report PDFs are available.',
           '<span style="font-size:11px;color:#64748b;">None</span>')}
       ${customReportRows}
@@ -24545,6 +24588,7 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
   const overview = `
     <section style="display:grid;gap:12px;">
       <div class="pe-panel" style="display:grid;gap:14px;">
+        <div class="pe-label">Activity overview</div>
         <div>
           <div style="display:flex;align-items:flex-end;gap:14px;flex-wrap:wrap;">
             <div>
@@ -24790,17 +24834,13 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
       ? `<div class="pe-primary-bar">${primaryAction}${editAction}</div>`
       : '';
   })();
-  const filesFold = (clientView || card.report) ? '' : `
-    <details class="pe-panel pe-fold" data-pe-files-fold style="margin-top:14px;"${selectedTab === 'attachments' ? ' open' : ''}>
-      <summary><span class="pe-label">Files${filesCount ? ` <span class="detail-tab-count">${filesCount}</span>` : ''}</span><span class="pe-fold-hint" aria-hidden="true"></span></summary>
-      <div style="margin-top:12px;">${attachmentPanel.replace('<section class="pe-panel">', '<section>')}</div>
-    </details>`;
   const deleteRow = (card.can_delete_activity && !sideMismatch && !card.report && !canEditActivity) ? `
     <div style="margin-top:14px;text-align:right;"><button type="button" data-pe-delete-activity
       style="min-height:44px;padding:8px 12px;border:1px solid #fecaca;border-radius:7px;background:#fff;color:#b91c1c;cursor:pointer;">Delete activity</button></div>` : '';
   const panes = {
-    overview: `<div data-pe-overview-content>${overview + filesFold + deleteRow}</div>`,
+    overview: `<div data-pe-overview-content>${overview + deleteRow}</div>`,
     work: workPane,
+    attachments: attachmentPanel,
     certification: verificationPanel,
     'verify-work': verificationPanel,
   };
