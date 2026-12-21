@@ -18852,8 +18852,7 @@ function _wcOverviewHtml(task, entries, checklists, location, leader, names = ne
         ${entry.work_done ? `<p style="font-size:12px;line-height:1.5;color:#475569;margin:8px 0;">${esc(entry.work_done)}</p>` : ''}
         ${entry.progress_pct != null ? `<div style="font-size:11px;color:#64748b;margin:5px 0;">Progress ${Number(entry.progress_pct)}%</div>` : ''}
         ${entry.issues ? `<div style="font-size:11px;color:#b45309;margin:5px 0;">Issues: ${esc(entry.issues)}</div>` : ''}
-        <iframe loading="lazy" title="${esc(entry.attachment_name)}" src="${esc(url)}#toolbar=1&navpanes=0"
-          style="display:block;width:100%;height:min(65vh,680px);min-height:360px;border:1px solid ${line};border-radius:7px;background:#fff;margin-top:8px;"></iframe>
+        ${_evidenceFileRowHtml({ file_name: entry.attachment_name, file_url: url, mime_type: 'application/pdf' }, 'Completed report')}
       </details>`;
     }).join('')}
   </section>` : '';
@@ -21417,8 +21416,10 @@ async function _wcHandleDelete(taskId, tabKey) {
 
 function _openAttachmentPreviewModal(url, fileName, title = 'Attachment', mimeType = '') {
   const existing = document.getElementById('attachmentPreviewModal');
+  existing?._disposePreviewUrl?.();
   if (existing) existing.remove();
   const safeName = String(fileName || title || 'Attachment');
+  const isObjectUrl = /^blob:/i.test(String(url || ''));
   const lower = safeName.toLowerCase();
   const isImage = /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(lower) || /image\//i.test(String(mimeType || '')) || /image\//i.test(String(url || ''));
   const isPdf = /\.pdf$/i.test(lower) || /application\/pdf/i.test(String(mimeType || '')) || /application\/pdf/i.test(String(url || ''));
@@ -21446,10 +21447,22 @@ function _openAttachmentPreviewModal(url, fileName, title = 'Attachment', mimeTy
       </div>
     </div>`;
   document.body.appendChild(modal);
-  const close = () => modal.remove();
+  const disposePreviewUrl = () => {
+    if (isObjectUrl) URL.revokeObjectURL(url);
+  };
+  modal._disposePreviewUrl = disposePreviewUrl;
+  const close = () => { disposePreviewUrl(); modal.remove(); };
   modal.querySelectorAll('[data-attachment-close],[data-attachment-close-secondary]').forEach((el) => el.addEventListener('click', close));
   modal.addEventListener('click', (event) => { if (event.target === modal) close(); });
-  modal.querySelector('[data-attachment-download]')?.addEventListener('click', () => _downloadFileWithRealName(url, safeName));
+  modal.querySelector('[data-attachment-download]')?.addEventListener('click', () => {
+    if (!isObjectUrl) return _downloadFileWithRealName(url, safeName);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = safeName;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  });
 }
 
 // ===== File evidence helpers: real file names, preview and download =====
@@ -23283,7 +23296,19 @@ async function _peActivityReportPackage(report) {
   });
 }
 
-async function _peDownloadActivityReportPdf(report, packageItems = []) {
+function _peActivityReportPreviewItems(report) {
+  const planned = report?.activity?.planned_pdf;
+  const taskReports = (Array.isArray(report?.completed_report_pdfs) ? report.completed_report_pdfs : [])
+    .filter((item) => item && _safeHttpsUrl(item.file_url))
+    .sort((a, b) => String(b.report_date || '').localeCompare(String(a.report_date || ''))
+      || Number(b.report_id || b.id || 0) - Number(a.report_id || a.id || 0));
+  return [
+    ...(planned && _safeHttpsUrl(planned.file_url) ? [{ ...planned, title: 'Planned activity document' }] : []),
+    ...(taskReports.length ? [taskReports[0]] : []),
+  ];
+}
+
+async function _peDownloadActivityReportPdf(report, packageItems = [], { preview = false } = {}) {
   if (!window.PDFLib) throw new Error('The PDF library is unavailable. Reload the page and try again.');
   const { PDFDocument, StandardFonts, rgb } = window.PDFLib;
   const activity = (report && report.activity) || {};
@@ -23555,11 +23580,16 @@ async function _peDownloadActivityReportPdf(report, packageItems = []) {
   const bytes = await pdfDoc.save();
   const blob = new Blob([bytes], { type: 'application/pdf' });
   const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
   const code = plain(activity.code || activity.id || 'Activity').replace(/[^a-z0-9-_]+/gi, '-');
   const reportDate = plain(report?.as_of_date || new Date().toISOString().slice(0, 10));
-  a.download = `Activity_Report_${code}_${reportDate}.pdf`;
+  const fileName = `Activity_Report_${code}_${reportDate}.pdf`;
+  if (preview) {
+    _openAttachmentPreviewModal(url, fileName, 'Activity report', 'application/pdf');
+    return;
+  }
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
   document.body.appendChild(a);
   a.click();
   a.remove();
@@ -24302,8 +24332,7 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
             ${escapeHtml(report.task_title || 'Task')} · ${escapeHtml(dateText(report.report_date))} · ${escapeHtml(report.attachment_name)}
           </summary>
           ${report.work_done ? `<div style="margin-top:6px;font-size:12px;color:#475569;line-height:1.5;">${escapeHtml(report.work_done)}</div>` : ''}
-          <iframe loading="lazy" title="${escapeHtml(report.attachment_name)}" src="${escapeHtml(url)}#toolbar=1&navpanes=0"
-            style="display:block;width:100%;height:min(65vh,680px);min-height:360px;border:1px solid #dbe3ec;border-radius:7px;background:#fff;margin-top:8px;"></iframe>
+          ${_evidenceFileRowHtml({ file_name: report.attachment_name, file_url: url, mime_type: 'application/pdf' }, 'Completed report')}
         </details>`;
       }).join('')}
     </div>
@@ -24387,7 +24416,9 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
                 ${report.issues ? `<div style="margin-top:3px;font-size:11px;color:#b45309;">Issues: ${escapeHtml(report.issues)}</div>` : ''}
               </div>
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                <button type="button" class="rc-btn rc-btn--sm" data-pe-custom-preview="${escapeHtml(String(report.id))}">Preview PDF</button>
+                ${_safeHttpsUrl(report.file_url)
+                  ? `<button type="button" class="rc-btn rc-btn--sm" data-pe-custom-preview="${escapeHtml(String(report.id))}">Preview PDF</button>`
+                  : '<span style="font-size:12px;color:#b91c1c;">PDF unavailable</span>'}
                 ${_safeHttpsUrl(report.file_url) ? `<button type="button" class="rc-btn rc-btn--sm" data-ev-download data-ev-url="${escapeHtml(_safeHttpsUrl(report.file_url))}" data-ev-name="${escapeHtml(report.file_name || 'Custom report.pdf')}">Download</button>` : ''}
                 ${canEditActivity ? `<button type="button" class="rc-btn rc-btn--sm rc-btn--danger" data-pe-custom-delete="${escapeHtml(String(report.id))}">Remove</button>` : ''}
               </div>
@@ -24985,17 +25016,15 @@ function _peWireActivityCard(recordId, card, cachedRecord, verificationData) {
     });
   }));
   container.querySelectorAll('[data-pe-preview-report]').forEach(button => button.addEventListener('click', async () => {
-    const overviewPane = container.querySelector('[data-pe-overview-content]');
-    const previewView = container.querySelector('[data-pe-preview-view]');
-    const previewPane = container.querySelector('[data-pe-preview-content]');
-    if (overviewPane) overviewPane.style.display = 'none';
-    if (previewView) previewView.style.display = 'block';
-    if (previewPane) previewPane.innerHTML = '<p style="color:#64748b;">Loading report preview...</p>';
+    button.disabled = true;
     try {
-      await ensureActivityReport();
+      const report = await ensureActivityReport();
+      await _peDownloadActivityReportPdf(report, _peActivityReportPreviewItems(report), { preview: true });
     } catch (error) {
-      console.error('Activity report preview failed:', error);
-      if (previewPane) previewPane.innerHTML = '<p role="alert" style="color:#b91c1c;">Could not load the report preview.</p>';
+      console.error('Merged activity report preview failed:', error);
+      _peShowActivityNotice(recordId, 'Could not create the merged activity preview.', true);
+    } finally {
+      button.disabled = false;
     }
   }));
   container.querySelectorAll('[data-pe-preview-back]').forEach(button => button.addEventListener('click', () => {
@@ -25007,28 +25036,12 @@ function _peWireActivityCard(recordId, card, cachedRecord, verificationData) {
   container.querySelectorAll('[data-pe-custom-preview]').forEach(button => button.addEventListener('click', () => {
     const report = customReports.find((item) => String(item.id) === button.dataset.peCustomPreview);
     if (!report) return;
-    const overviewPane = container.querySelector('[data-pe-overview-content]');
-    const previewView = container.querySelector('[data-pe-preview-view]');
-    const previewPane = container.querySelector('[data-pe-preview-content]');
-    if (overviewPane) overviewPane.style.display = 'none';
-    if (previewView) previewView.style.display = 'block';
-    if (!previewPane) return;
     const safeUrl = _safeHttpsUrl(report.file_url);
-    previewPane.innerHTML = `
-      <section class="pe-panel" style="display:grid;gap:10px;">
-        <div>
-          <strong style="font-size:15px;">${escapeHtml(report.file_name || 'Custom report')}</strong>
-          <div style="margin-top:4px;font-size:12px;color:#64748b;">${escapeHtml(dateText(report.report_date))}</div>
-        </div>
-        <div style="font-size:13px;color:#334155;line-height:1.6;">${escapeHtml(report.summary)}</div>
-        ${report.progress_pct != null ? `<div style="font-size:12px;color:#475569;">Progress: ${Number(report.progress_pct)}%</div>` : ''}
-        ${report.quantity_done != null ? `<div style="font-size:12px;color:#475569;">Quantity: ${Number(report.quantity_done)} ${escapeHtml(card.activity.unit || '')}</div>` : ''}
-        ${report.issues ? `<div style="font-size:12px;color:#b45309;">Issues: ${escapeHtml(report.issues)}</div>` : ''}
-        ${safeUrl
-          ? `<iframe title="${escapeHtml(report.file_name || 'Custom report PDF')}" src="${escapeHtml(safeUrl)}#toolbar=1&navpanes=0"
-              style="width:100%;height:min(70vh,760px);border:1px solid #dbe3ec;border-radius:8px;background:#fff;"></iframe>`
-          : '<p style="color:#b91c1c;">The PDF file is unavailable.</p>'}
-      </section>`;
+    if (!safeUrl) {
+      _peShowActivityNotice(recordId, 'The custom report PDF is unavailable.', true);
+      return;
+    }
+    _openAttachmentPreviewModal(safeUrl, report.file_name || 'Custom report.pdf', 'Custom report', 'application/pdf');
   }));
   container.querySelectorAll('[data-pe-custom-report-form]').forEach(form => form.addEventListener('submit', async (event) => {
     event.preventDefault();
