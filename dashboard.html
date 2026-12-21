@@ -23311,11 +23311,10 @@ function _peLatestTaskReportItems(items) {
   return items.filter((item) => latestReportByTask.get(taskKey(item)) === reportKey(item));
 }
 
-function _peChooseActivityReportPackage({ plannedItem, taskReports, customReports, otherFiles, onPreview }) {
+function _peChooseActivityReportPackage({ plannedItem, taskReports, otherFiles, onPreview }) {
   const planned = plannedItem && _safeHttpsUrl(plannedItem.file_url) ? plannedItem : null;
   const tasks = Array.isArray(taskReports) ? taskReports.filter((item) => _safeHttpsUrl(item.file_url)) : [];
   const latestTasks = _peLatestTaskReportItems(tasks);
-  const custom = Array.isArray(customReports) ? customReports.filter((item) => _safeHttpsUrl(item.file_url)) : [];
   const other = Array.isArray(otherFiles) ? otherFiles.filter((item) => _safeHttpsUrl(item.file_url)) : [];
   const taskRows = tasks.map((item, index) => `
     <label style="display:flex;align-items:flex-start;gap:8px;padding:7px 0;border-top:1px solid #e2e8f0;font-size:12px;color:#334155;">
@@ -23342,11 +23341,6 @@ function _peChooseActivityReportPackage({ plannedItem, taskReports, customReport
         : '<p class="rc-download-hint">No planning document attached.</p>'}
     </div>
     ${taskOptions}
-    ${custom.length ? `<div class="rc-download-group">
-      <label class="rc-download-choice"><input type="checkbox" data-activity-include-custom><span>
-        <strong>Custom reports (${custom.length})</strong><small>Append after the task reports.</small>
-      </span></label>
-    </div>` : ''}
     ${other.length ? `<div class="rc-download-group">
       <label class="rc-download-choice"><input type="checkbox" data-activity-include-other><span>
         <strong>Other files (${other.length})</strong><small>Downloaded separately as a ZIP; not converted to PDF.</small>
@@ -23386,10 +23380,9 @@ function _peChooseActivityReportPackage({ plannedItem, taskReports, customReport
         : latestTasks;
       const baseItems = planned && modal.body.querySelector('[data-activity-include-plan]')?.checked
         ? [{ ...planned, title: 'Planned activity document' }] : [];
-      const customItems = modal.body.querySelector('[data-activity-include-custom]')?.checked ? custom : [];
       return {
         baseItems,
-        appendItems: [...selectedTasks, ...customItems],
+        appendItems: selectedTasks,
         otherFiles: modal.body.querySelector('[data-activity-include-other]')?.checked ? other : [],
       };
     };
@@ -23415,19 +23408,11 @@ function _peChooseActivityReportPackage({ plannedItem, taskReports, customReport
   });
 }
 
-async function _peActivityReportPackage(report, customReports, onPreview) {
+async function _peActivityReportPackage(report, onPreview) {
   const plannedItem = report?.activity?.planned_pdf || null;
   const taskReports = _peActivityReportTaskItems(report);
-  const validCustom = (Array.isArray(customReports) ? customReports : [])
-    .filter((item) => item && _safeHttpsUrl(item.file_url))
-    .map((item) => ({
-      ...item,
-      title: 'Custom report',
-      task_title: 'Custom report',
-      report_date: String(item.report_date || '').slice(0, 10),
-    }));
   const plannedUrl = _safeHttpsUrl(plannedItem?.file_url);
-  const seen = new Set([plannedUrl, ...taskReports.map((item) => _safeHttpsUrl(item.file_url)), ...validCustom.map((item) => _safeHttpsUrl(item.file_url))].filter(Boolean));
+  const seen = new Set([plannedUrl, ...taskReports.map((item) => _safeHttpsUrl(item.file_url))].filter(Boolean));
   const otherFiles = (Array.isArray(report?.attachments) ? report.attachments : [])
     .filter((item) => {
       const url = _safeHttpsUrl(item.file_url);
@@ -23435,7 +23420,7 @@ async function _peActivityReportPackage(report, customReports, onPreview) {
     })
     .map((item) => ({ ...item, file_name: item.file_name || 'Attachment' }));
   return _peChooseActivityReportPackage({
-    plannedItem, taskReports, customReports: validCustom, otherFiles, onPreview,
+    plannedItem, taskReports, otherFiles, onPreview,
   });
 }
 
@@ -24407,17 +24392,13 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
   const attachments = Array.isArray(card.attachments) ? card.attachments : [];
   const verifications = verificationData.verifications || [];
   const rework = verificationData.rework || [];
-  const customReports = Array.isArray(card.custom_reports) ? card.custom_reports : [];
   const viewerSide = card.viewer_side;
   const clientView = viewerSide === 'Client';
-  const reportFiles = clientView ? [] : (Array.isArray(card.report?.attachments) ? card.report.attachments : []);
   // Tasks are the contractor's internal breakdown. The client and the consultant (viewing a contractor activity) do not get this tab.
   const hideTasksTab = clientView || (viewerSide === 'Consultant' && activity.side === 'Contractor');
-  // The server decides who may edit, but the card also refuses to offer edit, delete or file changes
-  // when the viewer's side does not own the activity (for example a consultant on a contractor activity).
+  // The server decides who may edit, but the card also refuses to offer edits when the viewer's side does not own the activity.
   const sideMismatch = Boolean(viewerSide && activity.side && viewerSide !== activity.side);
   const canEditActivity = Boolean(card.can_edit_activity) && !sideMismatch;
-  const canEditAttachments = canEditActivity;
   const pendingReviewCount = verifications.filter(item => item.status === 'pending').length;
   const canCertify = Boolean(activity.drives_milestone && activity.side === 'Contractor' && viewerSide !== 'Client'
     && (viewerSide !== 'Consultant' || verifications.length > 0));
@@ -24425,15 +24406,12 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
     ['overview', 'Overview'],
     // The client has nothing to put in a Work tab, so the tab is not offered at all.
     ...(clientView ? [] : [['work', 'Work', hideTasksTab ? 0 : tasks.length]]),
-    ...(!clientView && (canEditAttachments || reportFiles.length || attachments.length || activity.linked_file_name)
-      ? [['attachments', 'Attachments', reportFiles.length || attachments.length + (activity.linked_file_name ? 1 : 0)]]
-      : []),
     ...(canCertify ? [[viewerSide === 'Consultant' ? 'verify-work' : 'certification',
       'Certification', pendingReviewCount, true]] : []),
   ];
   // Older saved tab keys (tasks, progress) now live inside the Work tab.
   const legacyTabKeys = {
-    tasks: 'work', progress: 'work', attachments: 'attachments',
+    tasks: 'work', progress: 'work', attachments: 'overview',
     certification: viewerSide === 'Consultant' ? 'verify-work' : 'certification',
   };
   const requestedTab = legacyTabKeys[selectedTab] || selectedTab;
@@ -24524,16 +24502,6 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
     <div style="flex:1;min-width:180px;"><strong style="font-size:12px;color:#1e293b;">${title}</strong>
       ${subtitle ? `<div style="margin-top:2px;font-size:11px;color:#64748b;">${subtitle}</div>` : ''}</div>
     ${preview}${extra}</div>`;
-  const customReportRows = customReports.map((report) => {
-    const url = _safeHttpsUrl(report.file_url);
-    const file = { file_name: report.file_name || 'Custom report.pdf', file_url: url };
-    const summary = [dateText(report.report_date), file.file_name, report.summary].filter(Boolean).map(escapeHtml).join(' · ');
-    const preview = url ? previewFileButton(file) : '<span style="font-size:11px;color:#b91c1c;">PDF unavailable</span>';
-    const actions = canEditActivity
-      ? `<button type="button" class="rc-btn rc-btn--sm rc-btn--danger" data-pe-custom-delete="${escapeHtml(String(report.id))}">Remove</button>`
-      : '';
-    return reportFileRow('Custom report', summary, preview, actions);
-  }).join('');
   const reportFilesOverview = `<section class="pe-panel" data-pe-report-files>
     <div class="pe-label">Report files</div>
     <div style="margin-top:7px;">
@@ -24559,7 +24527,6 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
           </div>`).join('')
         : reportFileRow('Task reports', 'No completed task-report PDFs are available.',
           '<span style="font-size:11px;color:#64748b;">None</span>')}
-      ${customReportRows}
     </div>
   </section>`;
   const latestCertificate = [...verifications]
@@ -24629,87 +24596,10 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
       <div style="display:flex;justify-content:flex-start;">
         <button type="button" class="rc-btn" data-pe-download-report>Download activity report</button>
       </div>
-      ${canEditActivity ? `<details class="pe-panel pe-fold">
-        <summary><span class="pe-label">Add custom report</span><span class="pe-fold-hint" aria-hidden="true"></span></summary>
-        <form data-pe-custom-report-form style="display:grid;gap:10px;margin-top:10px;">
-          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;">
-            <label style="font-size:12px;color:#475569;">Report date
-              <input type="date" name="reportDate" required style="display:block;width:100%;margin-top:5px;padding:8px;border:1px solid #cbd5e1;border-radius:7px;">
-            </label>
-            <label style="font-size:12px;color:#475569;">Progress (%)
-              <input type="number" name="progressPct" min="0" max="100" step="0.01" style="display:block;width:100%;margin-top:5px;padding:8px;border:1px solid #cbd5e1;border-radius:7px;">
-            </label>
-            ${['quantity','count'].includes(activity.activity_type) ? `<label style="font-size:12px;color:#475569;">Quantity (${escapeHtml(activity.unit || '')})
-              <input type="number" name="quantityDone" min="0" step="0.001" style="display:block;width:100%;margin-top:5px;padding:8px;border:1px solid #cbd5e1;border-radius:7px;">
-            </label>` : ''}
-          </div>
-          <label style="font-size:12px;color:#475569;">Short summary
-            <textarea name="summary" required maxlength="2000" rows="3" style="display:block;width:100%;margin-top:5px;padding:8px;border:1px solid #cbd5e1;border-radius:7px;box-sizing:border-box;"></textarea>
-          </label>
-          <label style="font-size:12px;color:#475569;">Issues or exceptions
-            <textarea name="issues" maxlength="1000" rows="2" style="display:block;width:100%;margin-top:5px;padding:8px;border:1px solid #cbd5e1;border-radius:7px;box-sizing:border-box;"></textarea>
-          </label>
-          <label style="font-size:12px;color:#475569;">Report PDF
-            <input type="file" name="pdf" accept="application/pdf,.pdf" required style="display:block;margin-top:5px;">
-          </label>
-          <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:#475569;">
-            <input type="checkbox" name="shareWithConsultant" checked> Share with the consultant
-          </label>
-          <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:#475569;">
-            <input type="checkbox" name="shareWithClient"> Share with the client
-          </label>
-          <button type="submit" class="rc-btn">Save custom report</button>
-        </form>
-      </details>` : ''}
       ${plannedResources.length && !clientView ? `<details class="pe-panel pe-fold">
         <summary><span class="pe-label">Planned resources</span><span class="pe-fold-hint" aria-hidden="true"></span></summary>
         <div style="margin-top:8px;">${plannedResourceHtml}</div>
       </details>` : ''}
-    </section>`;
-  const activityAttachmentIds = new Map(attachments.map((file) => [`${file.file_name}|${file.file_url}`, file.id]));
-  const attachmentItems = [
-    ...(activity.linked_file_name && !reportFiles.some((file) => file.file_url === activity.linked_file_url) ? [{
-      legacy: true, scope: 'activity', file_name: activity.linked_file_name, file_url: activity.linked_file_url,
-      mime_type: '',
-    }] : []),
-    ...reportFiles.map((file) => ({
-      ...file,
-      id: file.scope === 'activity' ? activityAttachmentIds.get(`${file.file_name}|${file.file_url}`) : null,
-      legacy: file.scope === 'activity' && !activityAttachmentIds.has(`${file.file_name}|${file.file_url}`),
-    })),
-    ...(!reportFiles.length ? attachments.map((file) => ({ ...file, scope: 'activity' })) : []),
-  ].sort((a, b) => String(a.date || a.created_at || '').localeCompare(String(b.date || b.created_at || '')));
-  const fileGroups = [
-    { title: 'Activity planning attachments', files: attachmentItems.filter((file) => file.scope === 'activity') },
-    ...[...new Set(attachmentItems.filter((file) => file.scope !== 'activity').map((file) => file.task_title || 'Task'))]
-      .map((taskTitle) => ({ title: `Task: ${taskTitle}`, files: attachmentItems.filter((file) => file.scope !== 'activity' && (file.task_title || 'Task') === taskTitle) })),
-  ].filter((group) => group.files.length);
-  const attachmentPanel = `
-    <section class="pe-panel">
-      ${fileGroups.length ? fileGroups.map((group) => `<div style="margin-bottom:14px;">
-        <strong style="font-size:12px;color:#334155;">${escapeHtml(group.title)}</strong>
-        ${group.files.map((file) => {
-          const safeUrl = _safeHttpsUrl(file.file_url);
-          return `<div style="display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid #e2e8f0;flex-wrap:wrap;">
-            ${safeUrl
-              ? `<button type="button" data-pe-attachment-preview="${escapeHtml(safeUrl)}"
-                  data-pe-attachment-name="${escapeHtml(file.file_name)}" data-pe-attachment-mime="${escapeHtml(file.mime_type || '')}"
-                  style="padding:0;border:0;background:none;color:#0369a1;cursor:pointer;text-align:left;overflow-wrap:anywhere;">${escapeHtml(file.file_name)}</button>`
-              : `<span style="font-size:13px;color:#334155;">${escapeHtml(file.file_name)}</span>`}
-            <span style="font-size:11px;color:#64748b;">${escapeHtml(file.date || '')}${file.type ? ` · ${escapeHtml(file.type)}` : ''}</span>
-            ${safeUrl ? `<button type="button" data-ev-download data-ev-url="${escapeHtml(safeUrl)}" data-ev-name="${escapeHtml(_fileDisplayName(file))}"
-              style="padding:3px 7px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;color:#334155;cursor:pointer;">Download</button>` : ''}
-            ${canEditAttachments && file.scope === 'activity' && file.id
-              ? `<button type="button" data-pe-attachment-delete="${escapeHtml(String(file.id))}"
-                  style="padding:3px 7px;border:1px solid #fecaca;border-radius:5px;background:#fff;color:#b91c1c;cursor:pointer;">Remove</button>` : ''}
-          </div>`;
-        }).join('')}
-      </div>`).join('') : '<p style="font-size:13px;color:#64748b;margin:0;">No attachments yet.</p>'}
-      ${canEditAttachments ? `<div style="display:flex;align-items:center;gap:8px;margin-top:12px;flex-wrap:wrap;">
-        <input type="file" data-pe-attachment-input multiple style="font-size:12px;max-width:100%;"/>
-        <button type="button" data-pe-attachment-upload
-          style="padding:7px 11px;border:0;border-radius:7px;background:#007B8A;color:#fff;font-weight:600;cursor:pointer;">Upload selected files</button>
-      </div>` : ''}
     </section>`;
   const taskRows = tasks.length ? tasks.map(task => {
     const tStatus = String(task.status || 'not_started');
@@ -24840,7 +24730,6 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
   const panes = {
     overview: `<div data-pe-overview-content>${overview + deleteRow}</div>`,
     work: workPane,
-    attachments: attachmentPanel,
     certification: verificationPanel,
     'verify-work': verificationPanel,
   };
@@ -25201,103 +25090,9 @@ function _peWireActivityCard(recordId, card, cachedRecord, verificationData) {
       button.disabled = false;
     }
   }));
-  container.querySelectorAll('[data-pe-custom-report-form]').forEach(form => form.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    const submit = form.querySelector('button[type="submit"]');
-    submit.disabled = true;
-    try {
-      const data = new FormData(form);
-      data.set('projectId', String(card.activity.project_id));
-      data.set('reportDate', String(form.elements.reportDate.value));
-      data.set('summary', String(form.elements.summary.value));
-      data.set('issues', String(form.elements.issues.value));
-      data.set('progressPct', String(form.elements.progressPct?.value || ''));
-      data.set('quantityDone', String(form.elements.quantityDone?.value || ''));
-      data.set('shareWithConsultant', String(form.elements.shareWithConsultant.checked));
-      data.set('shareWithClient', String(form.elements.shareWithClient.checked));
-      data.set('pdf', form.elements.pdf.files[0]);
-      const response = await _wcFetch(
-        `${API}/planning-execution/${encodeURIComponent(recordId)}/custom-report`,
-        { method: 'POST', body: data });
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.error || 'Could not save the custom report.');
-      await _peLoadDetail(recordId, 'planning-execution');
-      _peShowActivityNotice(recordId, 'Custom report saved.');
-    } catch (error) {
-      submit.disabled = false;
-      _peShowActivityNotice(recordId, error.message || 'Could not save the custom report.', true);
-    }
-  }));
-  container.querySelectorAll('[data-pe-custom-delete]').forEach(button => button.addEventListener('click', async () => {
-    if (!window.confirm('Remove this custom report and its PDF?')) return;
-    button.disabled = true;
-    try {
-      const projectId = Number(card.activity.project_id);
-      const response = await _wcFetch(
-        `${API}/planning-execution/${encodeURIComponent(recordId)}/custom-report/${encodeURIComponent(button.dataset.peCustomDelete)}?projectId=${encodeURIComponent(projectId)}`,
-        { method: 'DELETE' });
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.error || 'Could not remove the custom report.');
-      await _peLoadDetail(recordId, 'planning-execution');
-      _peShowActivityNotice(recordId, 'Custom report removed.');
-    } catch (error) {
-      button.disabled = false;
-      _peShowActivityNotice(recordId, error.message || 'Could not remove the custom report.', true);
-    }
-  }));
   container.querySelectorAll('[data-pe-goto]').forEach(button => button.addEventListener('click', () => {
     container.querySelector(`[data-pe-tab="${button.getAttribute('data-pe-goto')}"]`)?.click();
     container.querySelector('.detail-tab-list')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }));
-  container.querySelectorAll('[data-pe-attachment-preview]').forEach(button => {
-    button.addEventListener('click', () => _openAttachmentPreviewModal(
-      button.getAttribute('data-pe-attachment-preview'),
-      button.getAttribute('data-pe-attachment-name'),
-      'Activity attachment',
-      button.getAttribute('data-pe-attachment-mime'),
-    ));
-  });
-  container.querySelector('[data-pe-attachment-upload]')?.addEventListener('click', async (event) => {
-    const button = event.currentTarget;
-    const input = container.querySelector('[data-pe-attachment-input]');
-    if (!input?.files?.length) return alert('Choose at least one file to upload.');
-    button.disabled = true;
-    try {
-      const projectId = localStorage.getItem('activeProjectId');
-      const body = new FormData();
-      body.append('projectId', projectId || '');
-      for (const file of input.files) body.append('attachments', file);
-      const response = await _wcFetch(`${API}/planning-execution/${encodeURIComponent(recordId)}/attachments`,
-        { method: 'POST', body });
-      if (!response) throw new Error('Your session could not be refreshed. Please sign in again.');
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
-      sessionStorage.setItem(`pe-activity-tab-${recordId}`, 'attachments');
-      await _peLoadDetail(recordId, 'planning-execution');
-      _peShowActivityNotice(recordId, 'Attachments uploaded.');
-    } catch (error) {
-      _peShowActivityNotice(recordId, `Could not upload attachments: ${error.message}`, true);
-      button.disabled = false;
-    }
-  });
-  container.querySelectorAll('[data-pe-attachment-delete]').forEach(button => button.addEventListener('click', async () => {
-    if (!window.confirm('Remove this attachment from the activity?')) return;
-    button.disabled = true;
-    try {
-      const projectId = localStorage.getItem('activeProjectId');
-      const response = await _wcFetch(
-        `${API}/planning-execution/${encodeURIComponent(recordId)}/attachments/${encodeURIComponent(button.dataset.peAttachmentDelete)}`,
-        { method: 'DELETE', body: JSON.stringify({ projectId }) });
-      if (!response) throw new Error('Your session could not be refreshed. Please sign in again.');
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
-      sessionStorage.setItem(`pe-activity-tab-${recordId}`, 'attachments');
-      await _peLoadDetail(recordId, 'planning-execution');
-      _peShowActivityNotice(recordId, 'Attachment removed.');
-    } catch (error) {
-      _peShowActivityNotice(recordId, `Could not remove attachment: ${error.message}`, true);
-      button.disabled = false;
-    }
   }));
   container.querySelectorAll('[data-pe-request-kind]').forEach(select => select.addEventListener('change', () => {
     const field = container.querySelector('[data-pe-stage-field]');
@@ -25644,7 +25439,7 @@ function _peWireActivityCard(recordId, card, cachedRecord, verificationData) {
     button.disabled = true;
     try {
       const report = await ensureActivityReport();
-      const packageChoice = await _peActivityReportPackage(report, customReports, async (choice) => {
+      const packageChoice = await _peActivityReportPackage(report, async (choice) => {
         await _peDownloadActivityReportPdf(report, [...choice.baseItems, ...choice.appendItems], { preview: true });
       });
       if (!packageChoice) return;
