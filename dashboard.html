@@ -18713,6 +18713,7 @@ function _wcCardTilesHtml(task, entries, checklists) {
 function _wcOverviewHtml(task, entries, checklists, location, leader, names = new Map()) {
   const esc = escapeHtml;
   const type = _wcTypeOf(task);
+  const customPdfMode = task.effective_report_mode === 'pdf';
   const unit = _wcUnitText(task);
   const line = '#e2e8f0';
   const approved = entries.filter((entry) => entry.validation_status === 'approved');
@@ -18834,6 +18835,28 @@ function _wcOverviewHtml(task, entries, checklists, location, leader, names = ne
   const reportedHtml = `<section>${head('Reported so far', '<button type="button" data-wc-see-reports style="min-height:44px;padding:0 4px;border:0;background:none;font:inherit;font-size:13px;font-weight:600;color:#007B8A;cursor:pointer;">See reports</button>')}
     ${approved.length ? `<div style="border:1px solid ${line};border-radius:10px;overflow:hidden;background:#fff;">${totalRows}</div>${note('Totals from approved reports. Pending reports are not counted.')}`
       : '<div style="padding:14px;border:1px dashed #cbd5e1;border-radius:10px;font-size:13px;color:#64748b;">No approved reports yet.</div>'}</section>`;
+  const customReports = customPdfMode ? entries.filter((entry) =>
+    entry.validation_status !== 'voided'
+      && /\.pdf$/i.test(String(entry.attachment_name || ''))
+      && _safeHttpsUrl(entry.attachment_url))
+    .sort((a, b) => String(b.report_date || '').localeCompare(String(a.report_date || ''))
+      || Number(b.id) - Number(a.id)) : [];
+  const customReportsHtml = customReports.length ? `<section data-wc-custom-reports>${head('Completed custom reports')}
+    ${customReports.map((entry, index) => {
+      const url = _safeHttpsUrl(entry.attachment_url);
+      return `<details${index === 0 ? ' open' : ''} style="margin-top:8px;border:1px solid ${line};border-radius:9px;background:#fff;padding:10px 12px;">
+        <summary style="cursor:pointer;font-size:13px;font-weight:600;color:#0f172a;">
+          ${esc(_wcFmtDate(entry.report_date))} · ${esc(entry.attachment_name)}
+          <span style="font-size:11px;font-weight:400;color:#64748b;"> · ${esc(String(entry.validation_status || 'submitted').replace(/_/g, ' '))}</span>
+        </summary>
+        ${entry.work_done ? `<p style="font-size:12px;line-height:1.5;color:#475569;margin:8px 0;">${esc(entry.work_done)}</p>` : ''}
+        ${entry.progress_pct != null ? `<div style="font-size:11px;color:#64748b;margin:5px 0;">Progress ${Number(entry.progress_pct)}%</div>` : ''}
+        ${entry.issues ? `<div style="font-size:11px;color:#b45309;margin:5px 0;">Issues: ${esc(entry.issues)}</div>` : ''}
+        <iframe loading="lazy" title="${esc(entry.attachment_name)}" src="${esc(url)}#toolbar=1&navpanes=0"
+          style="display:block;width:100%;height:min(65vh,680px);min-height:360px;border:1px solid ${line};border-radius:7px;background:#fff;margin-top:8px;"></iframe>
+      </details>`;
+    }).join('')}
+  </section>` : '';
 
   // 6. Latest photos (from the most recent report that has photos)
   const newest = [...entries].filter((entry) => Array.isArray(entry.photos) && entry.photos.length)
@@ -18845,7 +18868,8 @@ function _wcOverviewHtml(task, entries, checklists, location, leader, names = ne
         <img src="${esc(_thumbUrl(photo.file_url))}" alt="${esc(_fileDisplayName(photo, 'Report photo'))}" loading="lazy" style="width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:8px;border:1px solid ${line};display:block;"/></button>`).join('')}</div>
     ${note('Tap a photo to enlarge it. All photos are in the Reports tab.')}</section>` : '';
 
-  return statusHtml + planHtml + detailsHtml + checklistHtml + reportedHtml + photosHtml;
+  return statusHtml + planHtml + detailsHtml + checklistHtml + customReportsHtml
+    + (customPdfMode ? '' : reportedHtml) + photosHtml;
 }
 
 async function _wcRenderTaskCardExtras(task, container, leader, entries = []) {
@@ -24261,6 +24285,29 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
     ? `${progressAmount} of ${activity.planned_quantity == null ? '—' : Number(activity.planned_quantity)} ${escapeHtml(activity.unit || '')}`.trim()
     : '';
   const latestReport = [...reports].sort((a, b) => String(b.report_date || '').localeCompare(String(a.report_date || '')))[0] || null;
+  const taskModes = new Map(tasks.map((task) => [String(task.id), task.effective_report_mode]));
+  const customTaskReports = reports.filter((report) =>
+    taskModes.get(String(report.task_id)) === 'pdf'
+      && /\.pdf$/i.test(String(report.attachment_name || ''))
+      && _safeHttpsUrl(report.attachment_url))
+    .sort((a, b) => String(b.report_date || '').localeCompare(String(a.report_date || ''))
+      || Number(b.id) - Number(a.id));
+  const customTaskReportsOverview = customTaskReports.length ? `<section class="pe-panel" data-pe-completed-custom-reports>
+    <div class="pe-label">Completed custom task reports</div>
+    <div style="display:grid;gap:8px;margin-top:8px;">
+      ${customTaskReports.map((report, index) => {
+        const url = _safeHttpsUrl(report.attachment_url);
+        return `<details${index === 0 ? ' open' : ''} style="border-top:1px solid #e2e8f0;padding-top:8px;">
+          <summary style="cursor:pointer;font-size:12px;font-weight:600;color:#1e293b;">
+            ${escapeHtml(report.task_title || 'Task')} · ${escapeHtml(dateText(report.report_date))} · ${escapeHtml(report.attachment_name)}
+          </summary>
+          ${report.work_done ? `<div style="margin-top:6px;font-size:12px;color:#475569;line-height:1.5;">${escapeHtml(report.work_done)}</div>` : ''}
+          <iframe loading="lazy" title="${escapeHtml(report.attachment_name)}" src="${escapeHtml(url)}#toolbar=1&navpanes=0"
+            style="display:block;width:100%;height:min(65vh,680px);min-height:360px;border:1px solid #dbe3ec;border-radius:7px;background:#fff;margin-top:8px;"></iframe>
+        </details>`;
+      }).join('')}
+    </div>
+  </section>` : '';
   const latestCertificate = [...verifications]
     .filter(item => ['verified', 'verified_with_changes'].includes(String(item.effective_status || item.status || '')))
     .sort((a, b) => String(b.decided_at || '').localeCompare(String(a.decided_at || '')))[0] || null;
@@ -24384,6 +24431,7 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
         <summary><span class="pe-label">Planned resources</span><span class="pe-fold-hint" aria-hidden="true"></span></summary>
         <div style="margin-top:8px;">${plannedResourceHtml}</div>
       </details>` : ''}
+      ${customTaskReportsOverview}
     </section>`;
   const activityAttachmentIds = new Map(attachments.map((file) => [`${file.file_name}|${file.file_url}`, file.id]));
   const attachmentItems = [
