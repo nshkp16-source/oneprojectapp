@@ -19619,7 +19619,7 @@ function _wcMemberView(task, myEntries) {
               style="width:100%;min-height:50px;padding:9px 10px;border:1px solid #d1d5db;border-radius:8px;box-sizing:border-box;"></textarea></div>
           </div>
         </details>
-        <div style="display:${pdfMode ? 'none' : 'grid'};grid-template-columns:1fr 1fr;gap:8px;">
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
           <div>${_wcLabel('Delay cause')}
             <select id="wc-pr-delay-cause-${task.id}" style="width:100%;padding:9px 10px;border:1px solid #d1d5db;border-radius:8px;background:#fff;">
               <option value="">No delay</option><option value="weather">Weather</option><option value="materials">Materials</option>
@@ -22873,9 +22873,13 @@ async function _peLoadDetail(recordId, tabKey) {
   }
 }
 
-async function _peFetchActivityReport(activityId, projectId, verificationId = null) {
+async function _peFetchActivityReport(activityId, projectId, verificationId = null, period = null) {
   const params = new URLSearchParams({ projectId: String(projectId) });
   if (verificationId) params.set('verificationId', String(verificationId));
+  if (period?.from && period?.to) {
+    params.set('from', period.from);
+    params.set('to', period.to);
+  }
   const response = await _wcFetch(`${API}/planning-execution/${encodeURIComponent(activityId)}/activity-report?${params.toString()}`);
   if (!response) throw new Error('Your session could not be refreshed. Please sign in again.');
   const data = await response.json().catch(() => ({}));
@@ -23277,11 +23281,15 @@ function _peChooseReportPdfPackage({ title, baseItems = [], appendItems = [], ap
 
 async function _peAppendReportPdfs(pdfDoc, items) {
   for (const item of items || []) {
-    const url = _safeHttpsUrl(item.file_url);
-    if (!url) throw new Error(`The PDF link for ${item.file_name || 'a report'} is not available.`);
-    const response = await fetch(url, { mode: 'cors' });
-    if (!response.ok) throw new Error(`Could not load ${item.file_name || 'a report PDF'} (HTTP ${response.status}).`);
-    const source = await window.PDFLib.PDFDocument.load(await response.arrayBuffer(), { ignoreEncryption: true });
+    let bytes = item.generated_pdf || null;
+    if (!bytes) {
+      const url = _safeHttpsUrl(item.file_url);
+      if (!url) throw new Error(`The PDF link for ${item.file_name || 'a report'} is not available.`);
+      const response = await fetch(url, { mode: 'cors' });
+      if (!response.ok) throw new Error(`Could not load ${item.file_name || 'a report PDF'} (HTTP ${response.status}).`);
+      bytes = await response.arrayBuffer();
+    }
+    const source = await window.PDFLib.PDFDocument.load(bytes, { ignoreEncryption: true });
     const pages = await pdfDoc.copyPages(source, source.getPageIndices());
     if (!pages.length) throw new Error(`${item.file_name || 'A report PDF'} has no pages.`);
     const divider = pdfDoc.addPage();
@@ -23301,6 +23309,69 @@ function _peActivityReportTaskItems(report) {
     .sort((a, b) => String(a.report_date || '').localeCompare(String(b.report_date || ''))
       || String(a.submitted_at || '').localeCompare(String(b.submitted_at || ''))
       || Number(a.report_id || a.id || 0) - Number(b.report_id || b.id || 0));
+}
+
+async function _peBuildSystemTaskReportPdf(entry, activityTitle) {
+  const { PDFDocument, StandardFonts } = window.PDFLib;
+  const doc = await PDFDocument.create();
+  let page = doc.addPage();
+  const regular = await doc.embedFont(StandardFonts.Helvetica);
+  const bold = await doc.embedFont(StandardFonts.HelveticaBold);
+  const clean = (value) => String(value ?? '').replace(/[\u2013\u2014]/g, '-').replace(/[^\x20-\x7e\xa0-\xff]/g, ' ');
+  let y = 750;
+  const nextPage = () => { page = doc.addPage(); y = 750; };
+  const write = (label, value, isTitle = false) => {
+    const f = isTitle ? bold : regular;
+    const size = isTitle ? 15 : 10;
+    const text = isTitle ? clean(label) : `${clean(label)}: ${clean(value || _peL('None recorded.', 'Aucune donnée enregistrée.'))}`;
+    const lines = [];
+    let line = '';
+    for (const word of text.split(/\s+/)) {
+      const next = line ? `${line} ${word}` : word;
+      if (f.widthOfTextAtSize(next, size) > 510 && line) { lines.push(line); line = word; }
+      else line = next;
+    }
+    if (line) lines.push(line);
+    for (const chunk of lines) {
+      if (y < 48) nextPage();
+      page.drawText(chunk, { x: 42, y, size, font: f });
+      y -= size + 8;
+    }
+  };
+  write(_peL('System-generated task progress report', 'Rapport d’avancement de tâche généré par le système'), '', true);
+  write(_peL('Activity', 'Activité'), activityTitle);
+  write(_peL('Task', 'Tâche'), entry.task_title);
+  write(_peL('Report date', 'Date du rapport'), entry.date);
+  write(_peL('Status', 'État'), _peL('Approved', 'Approuvé'));
+  write(_peL('Work completed', 'Travaux exécutés'), entry.work_done);
+  write(_peL('Quantity completed', 'Quantité exécutée'), entry.quantity == null ? '-' : entry.quantity);
+  if (entry.progress_pct != null) write(_peL('Cumulative progress', 'Avancement cumulé'), `${entry.progress_pct}%`);
+  if (entry.weather) write(_peL('Weather', 'Météo'), entry.weather);
+  if (entry.issues) write(_peL('Issues', 'Problèmes'), entry.issues);
+  if (entry.delay_cause || entry.delay_days) write(_peL('Delay', 'Retard'),
+    `${entry.delay_cause || _peL('Other', 'Autre')} - ${entry.delay_days || 0} ${_peL('days', 'jours')}. ${entry.delay_note || ''}`);
+  if (entry.safety_note) write(_peL('Health and safety', 'Santé et sécurité'), entry.safety_note);
+  if (entry.next_plan) write(_peL('Next plan', 'Plan suivant'), entry.next_plan);
+  const resources = Array.isArray(entry.resources) ? entry.resources : [];
+  if (resources.length) {
+    write(_peL('Resources used', 'Ressources utilisées'), resources.map((row) =>
+      `${row.name}: ${row.quantity ?? '-'} ${row.unit || ''}${row.hours == null ? '' : `, ${row.hours} ${_peL('hours', 'heures')}`}`).join('; '));
+  }
+  return doc.save();
+}
+
+async function _peSystemTaskReportsInPeriod(report, period) {
+  const taskReports = (report?.daily_log || []).filter((entry) =>
+    entry.report_mode === 'system' && entry.date >= period.from && entry.date <= period.to);
+  return Promise.all(taskReports.map(async (entry) => ({
+    id: entry.report_id,
+    report_id: entry.report_id,
+    task_id: entry.task_id,
+    task_title: entry.task_title,
+    report_date: entry.date,
+    file_name: _peL('System-generated task report.pdf', 'Rapport de tâche généré par le système.pdf'),
+    generated_pdf: await _peBuildSystemTaskReportPdf(entry, report.activity?.title),
+  })));
 }
 
 function _peLatestTaskReportItems(items) {
@@ -23323,7 +23394,8 @@ function _peLatestTaskReportItems(items) {
 
 function _peChooseActivityReportPackage({ plannedItem, taskReports, otherFiles, onPreview }) {
   const planned = plannedItem && _safeHttpsUrl(plannedItem.file_url) ? plannedItem : null;
-  const tasks = Array.isArray(taskReports) ? taskReports.filter((item) => _safeHttpsUrl(item.file_url)) : [];
+  const tasks = Array.isArray(taskReports)
+    ? taskReports.filter((item) => item?.generated_pdf || _safeHttpsUrl(item.file_url)) : [];
   const latestTasks = _peLatestTaskReportItems(tasks);
   const other = Array.isArray(otherFiles) ? otherFiles.filter((item) => _safeHttpsUrl(item.file_url)) : [];
   const taskRows = tasks.map((item, index) => `
@@ -23341,7 +23413,7 @@ function _peChooseActivityReportPackage({ plannedItem, taskReports, otherFiles, 
         <label class="rc-download-choice"><input type="radio" name="activity-task-report-mode" value="choose"><span><strong>Let me choose</strong></span></label>
       </div>
       <div data-activity-task-report-list hidden style="max-height:180px;overflow:auto;margin-top:5px;">${taskRows}</div>
-    </div>` : `<div class="rc-download-group"><h5>Task reports</h5><p class="rc-download-hint">No completed task-report PDFs are available.</p></div>`;
+    </div>`     : `<div class="rc-download-group"><h5>Task reports</h5><p class="rc-download-hint">No task reports are available for this period.</p></div>`;
   const body = `
     <div class="rc-download-group">
       <h5>Download activity report</h5>
@@ -23418,9 +23490,11 @@ function _peChooseActivityReportPackage({ plannedItem, taskReports, otherFiles, 
   });
 }
 
-async function _peActivityReportPackage(report, onPreview) {
+async function _peActivityReportPackage(report, onPreview, generatedTaskReports = []) {
   const plannedItem = report?.activity?.planned_pdf || null;
-  const taskReports = _peActivityReportTaskItems(report);
+  const taskReports = [..._peActivityReportTaskItems(report), ...generatedTaskReports]
+    .sort((a, b) => String(a.report_date || '').localeCompare(String(b.report_date || ''))
+      || Number(a.report_id || a.id || 0) - Number(b.report_id || b.id || 0));
   const plannedUrl = _safeHttpsUrl(plannedItem?.file_url);
   const seen = new Set([plannedUrl, ...taskReports.map((item) => _safeHttpsUrl(item.file_url))].filter(Boolean));
   const otherFiles = (Array.isArray(report?.attachments) ? report.attachments : [])
@@ -24120,7 +24194,7 @@ async function _wcDownloadTaskPdf(task, entries, checklists, options = {}) {
     tiles([
       { label: counted ? 'Quantity reported' : type === 'stages' ? 'Stage reported' : 'Progress reported', value: resultOf(entry) },
       { label: 'Running total', value: runningOf(entry), sub: counted && target > 0 && statusOf(entry) === 'approved' ? `of ${num(target)}${unit} planned` : '' },
-      { label: 'Task progress', value: `${progress.toFixed(1)}%`, sub: `${varianceText} (plan ${planned.toFixed(1)}%)` },
+      { label: 'Task progress', value: `${progress.toFixed(1)}%` },
       { label: 'Review', value: statusLabel(entry), color: statusColor(entry) },
     ]);
     section('Task');
@@ -24132,23 +24206,6 @@ async function _wcDownloadTaskPdf(task, entries, checklists, options = {}) {
     para(`Generated ${generated}${window.currentUserName ? ` by ${window.currentUserName}` : ''}  |  Status ${taskStatus}${task.priority ? `  |  Priority ${String(task.priority).charAt(0).toUpperCase()}${String(task.priority).slice(1)}` : ''}`, { size: 8, color: C.muted });
     para(`Assigned to ${assigned}`, { size: 8.5 });
     if (options.scopeNote) para(options.scopeNote, { size: 8, color: C.wait });
-
-    section('Status');
-    tiles([
-      { label: 'Progress', value: `${progress.toFixed(1)}%` },
-      { label: 'Planned today', value: `${planned.toFixed(1)}%` },
-      { label: 'Variance', value: varianceText, color: Math.abs(variance) < 0.05 ? C.ink : variance > 0 ? C.ok : C.bad },
-      { label: 'Time left', value: timeLeft, color: !closed && dueDays != null && dueDays < 0 ? C.bad : C.ink },
-    ]);
-
-    section('Plan');
-    grid(planPairs);
-    if (task.description) {
-      y -= 8;
-      page.drawText('INSTRUCTIONS', { x: LEFT, y: y - 7, size: 7, font: bold, color: C.muted });
-      y -= 12;
-      para(task.description, { size: 9 });
-    }
 
     section('Reported so far');
     if (!approved.length) para('No approved reports yet.', { size: 9, color: C.muted });
@@ -24531,6 +24588,8 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
     <div style="margin-top:7px;">
       ${reportFileRow('Activity progress report', 'Generated activity progress, chart and daily log.',
         '<button type="button" class="rc-btn rc-btn--sm" data-pe-summary-preview>Preview</button>')}
+      ${clientView ? '' : reportFileRow('Activity plan report', 'Scope, dates, quantity, tasks and planned resources.',
+        '<button type="button" class="rc-btn rc-btn--sm" data-pe-plan-report>Preview</button>')}
       ${plannedActivityPdf
         ? reportFileRow('Planned activity document',
           escapeHtml(plannedActivityPdf.file_name || 'Activity plan.pdf'), previewFileButton(plannedActivityPdf))
@@ -24740,11 +24799,12 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
   const pendingReviews = pendingReviewCount;
   const reviewTabKey = viewerSide === 'Consultant' ? 'verify-work' : 'certification';
   const primaryBar = (() => {
-    const primaryAction = canCertify && pendingReviews
+    const alreadyReviewingRequests = viewerSide === 'Consultant' && activeTab === 'verify-work';
+    const primaryAction = canCertify && pendingReviews && !alreadyReviewingRequests
       ? `<button type="button" class="rc-btn" data-pe-goto="${reviewTabKey}">Review requests (${pendingReviews})</button>`
       : !hideTasksTab && card.can_add_task
         ? `<button type="button" class="rc-btn" data-pe-action="add-task" data-activity-id="${escapeHtml(String(activity.id))}">Add task</button>`
-        : canCertify
+        : canCertify && viewerSide !== 'Consultant'
           ? `<button type="button" class="rc-btn" data-pe-goto="${reviewTabKey}">Request review</button>`
           : '';
     const editAction = canEditActivity
@@ -25135,7 +25195,10 @@ function _peWireActivityCard(recordId, card, cachedRecord, verificationData) {
     button.disabled = true;
     try {
       const report = await ensureActivityReport();
-      await _peDownloadActivityReportPdf(report, [], { preview: true });
+      await _peDownloadActivityReportPdf(report, [], {
+        preview: true, activityId: recordId, projectId: Number(card.activity?.project_id),
+        verificationId: card.preview_verification_id || null,
+      });
     } catch (error) {
       console.error('Activity summary preview failed:', error);
       _peShowActivityNotice(recordId, 'Could not create the activity summary preview.', true);
@@ -25500,15 +25563,34 @@ function _peWireActivityCard(recordId, card, cachedRecord, verificationData) {
       button.disabled = false;
     }
   }));
+  container.querySelectorAll('[data-pe-plan-report]').forEach(button => button.addEventListener('click', async () => {
+    button.disabled = true;
+    try { await window._peDownloadActivityPlanPdf(await ensureActivityReport()); }
+    catch (error) { _peShowActivityNotice(recordId, error.message || 'Could not create the plan report.', true); }
+    finally { button.disabled = false; }
+  }));
   container.querySelectorAll('[data-pe-download-report]').forEach(button => button.addEventListener('click', async () => {
     button.disabled = true;
     try {
       const report = await ensureActivityReport();
-      const packageChoice = await _peActivityReportPackage(report, async (choice) => {
-        await _peDownloadActivityReportPdf(report, [...choice.baseItems, ...choice.appendItems], { preview: true });
+      const prepared = await _pePreparePeriodActivityReport(report, {
+        activityId: recordId, projectId: Number(card.activity?.project_id),
+        verificationId: card.preview_verification_id || null,
       });
+      if (!prepared) return;
+      const periodTaskPdfs = (prepared.report.completed_report_pdfs || []).filter((item) =>
+        item.report_date >= prepared.period.from && item.report_date <= prepared.period.to);
+      const packageReport = { ...prepared.report, completed_report_pdfs: periodTaskPdfs };
+      const generatedTaskReports = await _peSystemTaskReportsInPeriod(prepared.report, prepared.period);
+      const packageChoice = await _peActivityReportPackage(packageReport, async (choice) => {
+        await _peDownloadActivityReportPdf(prepared.report, [...choice.baseItems, ...choice.appendItems], {
+          preview: true, preparedReport: prepared,
+        });
+      }, generatedTaskReports);
       if (!packageChoice) return;
-      await _peDownloadActivityReportPdf(report, [...packageChoice.baseItems, ...packageChoice.appendItems]);
+      await _peDownloadActivityReportPdf(prepared.report, [...packageChoice.baseItems, ...packageChoice.appendItems], {
+        preparedReport: prepared,
+      });
       if (packageChoice.otherFiles.length) {
         try {
           const zipResult = await _peDownloadActivityOtherFilesZip(
@@ -29697,14 +29779,17 @@ async function createStampArtworkCanvas(draft, stampType = 'APPROVED', targetWid
       const actions = document.createElement('div');
       actions.dataset.wfShellActions = 'true';
       actions.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;';
-      const pending = document.createElement('button');
-      pending.type = 'button';
-      pending.className = 'rc-btn rc-btn--sm';
-      pending.dataset.wfPendingButton = 'true';
-      pending.textContent = 'Pending verifications';
-      pending.addEventListener('click', () => window.openPendingVerifications());
-      setTimeout(() => window._refreshPendingBadge?.(), 0);
-      actions.appendChild(pending);
+      const currentSide = wcSide(window.currentUserRole);
+      if (currentSide === 'Contractor' || currentSide === 'Consultant') {
+        const pending = document.createElement('button');
+        pending.type = 'button';
+        pending.className = 'rc-btn rc-btn--sm';
+        pending.dataset.wfPendingButton = 'true';
+        pending.textContent = 'Pending verifications';
+        pending.addEventListener('click', () => window.openPendingVerifications());
+        setTimeout(() => window._refreshPendingBadge?.(), 0);
+        actions.appendChild(pending);
+      }
       if (['Contractor', 'Consultant', 'Client', 'ContractorPM', 'ConsultantPM', 'ClientPM',
         'Contractor Project Manager', 'Consultant Project Manager', 'Client Project Manager'].includes(window.currentUserRole)) {
         const closeout = document.createElement('button');
@@ -30295,9 +30380,9 @@ async function createStampArtworkCanvas(draft, stampType = 'APPROVED', targetWid
       sessionStorage.removeItem(`pe-verification-${id}`);
       collapseGrayPart();
       await _openActivityCardInPanel(id);
-      const tab = await _waitForElement(`#pe-detail-inner-${CSS.escape(id)} [data-pe-tab="overview"]`, 5000);
-      if (!tab) throw new Error('The activity report is not available.');
-      tab.click();
+      const pane = await _waitForElement(`#pe-detail-inner-${CSS.escape(id)} [data-pe-pane="overview"]`, 5000);
+      if (!pane) throw new Error('The activity report is not available.');
+      document.querySelector(`#pe-detail-inner-${CSS.escape(id)} [data-pe-tab="overview"]`)?.click();
       return true;
     } catch (error) {
       alert(`Unable to open activity report: ${error.message}`);
@@ -30403,5 +30488,453 @@ async function createStampArtworkCanvas(draft, stampType = 'APPROVED', targetWid
 
 </script>
 <!-- language is changed from Settings; the old language-switcher.js dropdown is no longer loaded -->
+<script>
+/* Consolidated activity progress report and separate activity plan report */
+const _peExtraFields = [
+  ['summary', 'Executive summary (status, main problem, decision needed)', 'Résumé exécutif (état, problème principal, décision requise)'],
+  ['delivered', 'Materials delivered and balance on site', 'Matériaux livrés et stock sur site'],
+  ['incidents', 'Incidents and near misses (write None if none)', 'Incidents et quasi-accidents (indiquer Aucun le cas échéant)'],
+  ['recovery', 'Recovery measures for delays', 'Mesures de rattrapage des retards'],
+  ['changes', 'Variations and site instructions', 'Modifications et instructions de chantier'],
+  ['next', 'Plan for next period', 'Plan pour la prochaine période'],
+];
+const _peFrench = () => {
+  try { return (window.languageSwitcher?.getLanguage?.() || localStorage.getItem('appLanguage')) === 'French'; }
+  catch { return false; }
+};
+const _peL = (english, french) => _peFrench() ? french : english;
+const _pePdfLabels = {
+  identification: ['Identification', 'Identification'],
+  executive: ['Executive summary', 'Résumé exécutif'],
+  work: ['Work executed', 'Travaux exécutés'],
+  programme: ['Progress against programme', 'Avancement par rapport au programme'],
+  quantities: ['Quantities', 'Quantités'],
+  resources: ['Manpower and equipment', 'Main-d’œuvre et équipements'],
+  materials: ['Materials', 'Matériaux'],
+  quality: ['Quality', 'Qualité'],
+  safety: ['Health and safety', 'Santé et sécurité'],
+  delays: ['Delays, risks and recovery', 'Retards, risques et mesures de rattrapage'],
+  changes: ['Changes and instructions', 'Modifications et instructions'],
+  next: ['Next period', 'Prochaine période'],
+  photos: ['Photos', 'Photos'],
+  certificates: ['Certificates', 'Certificats'],
+  signoff: ['Sign-off', 'Signatures'],
+  activity: ['Activity', 'Activité'],
+  milestone: ['Milestone', 'Jalon'],
+  period: ['Period', 'Période'],
+  status: ['Status', 'État'],
+  summary: ['Executive summary', 'Résumé exécutif'],
+  delivered: ['Delivered and balance', 'Livraisons et stock restant'],
+  incidents: ['Incidents and near misses', 'Incidents et quasi-accidents'],
+  recovery: ['Recovery measures', 'Mesures de rattrapage'],
+  scope: ['Scope', 'Portée des travaux'],
+  finished: ['Finished when', 'Critères d’achèvement'],
+  planned: ['Planned quantity', 'Quantité prévue'],
+  breakdown: ['Work breakdown', 'Décomposition des travaux'],
+  plannedResources: ['Planned resources', 'Ressources prévues'],
+  workPackage: ['Work package', 'Lot de travaux'],
+  taskAndDates: ['Task / dates', 'Tâche / dates'],
+  start: ['Start', 'Début'],
+  finish: ['Finish', 'Fin'],
+  holdPoints: ['Hold points', 'Points d’arrêt'],
+  planTitle: ['Activity Plan Report', 'Rapport de planification de l’activité'],
+  progressTitle: ['Activity Progress Report', 'Rapport d’avancement de l’activité'],
+  noRecords: ['None recorded.', 'Aucune donnée enregistrée.'],
+  privateNotes: ['Private period notes are not shared with your side.', 'Les notes de période ne sont pas partagées avec votre équipe.'],
+  noFinish: ['No finish estimate available.', 'Aucune estimation d’achèvement disponible.'],
+  customReports: ['See the attached task reports.', 'Consulter les rapports de tâches joints.'],
+  resource: ['Resource', 'Ressource'],
+  plannedCol: ['Planned', 'Prévu'],
+  thisPeriod: ['Used this period', 'Utilisé sur la période'],
+  toDate: ['Used to date', 'Utilisé à ce jour'],
+  hoursThis: ['Hours this period', 'Heures sur la période'],
+  hoursDate: ['Hours to date', 'Heures à ce jour'],
+  task: ['Task', 'Tâche'],
+  share: ['Share', 'Part'],
+  date: ['Date', 'Date'],
+  certificate: ['Certificate', 'Certificat'],
+  claimed: ['Claimed', 'Déclaré'],
+  certified: ['Certified', 'Certifié'],
+  notes: ['Notes', 'Notes'],
+};
+const _pePdfLabel = (key) => _pePdfLabels[key]?.[_peFrench() ? 1 : 0] || key;
+const _pePeriodRequest = async (method, url, body) => {
+  const response = await _wcFetch(url, body ? { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
+  if (!response) throw new Error(_peL('Your session could not be refreshed. Please sign in again.', 'Votre session a expiré. Veuillez vous reconnecter.'));
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+  return data;
+};
+function _peAskPeriod(activityId, projectId, asOf, allowPrivateFields = true) {
+  const endDate = String(asOf || new Date().toISOString()).slice(0, 10);
+  return new Promise((resolve) => {
+    const box = document.createElement('div');
+    box.style.cssText = 'position:fixed;inset:0;z-index:2147483000;background:rgba(15,23,42,.5);overflow:auto;padding:16px;';
+    const input = 'display:block;width:100%;box-sizing:border-box;margin:4px 0 10px;padding:8px;border:1px solid #cbd5e1;border-radius:6px;font:inherit;';
+    const fieldMarkup = allowPrivateFields
+      ? `<div data-period-fields></div>`
+      : `<p style="font-size:12px;color:#64748b;">${_peL('Period notes are private to the activity-owning team.', 'Les notes de période sont réservées à l’équipe responsable de l’activité.')}</p>`;
+    box.innerHTML = `<div role="dialog" aria-modal="true" aria-label="${_peL('Report details', 'Détails du rapport')}" style="max-width:560px;margin:auto;background:#fff;color:#0f172a;border-radius:10px;padding:18px;font-size:13px;">
+      <strong>${_peL('Report details for this period', 'Détails du rapport pour cette période')}</strong>
+      <label>${_peL('From', 'Du')}<input type="date" name="from" style="${input}"></label>
+      <label>${_peL('To', 'Au')}<input type="date" name="to" style="${input}"></label>
+      ${fieldMarkup}
+      <p data-period-status role="status" style="color:#64748b;margin:0 0 8px;"></p>
+      <p data-period-error role="alert" style="color:#b91c1c;margin:0 0 8px;"></p>
+      <button type="button" data-period-retry class="rc-btn" hidden>${_peL('Retry loading', 'Réessayer le chargement')}</button>
+      <button type="button" data-period-ok class="rc-btn">${_peL('Continue', 'Continuer')}</button>
+      <button type="button" data-period-cancel class="rc-btn">${_peL('Cancel', 'Annuler')}</button></div>`;
+    const field = (name) => box.querySelector(`[name="${name}"]`);
+    const status = box.querySelector('[data-period-status]');
+    const error = box.querySelector('[data-period-error]');
+    const ok = box.querySelector('[data-period-ok]');
+    const retry = box.querySelector('[data-period-retry]');
+    const fields = box.querySelector('[data-period-fields]');
+    const done = (value) => { box.remove(); resolve(value); };
+    field('to').value = endDate;
+    field('from').value = `${endDate.slice(0, 8)}01`;
+    let canEdit = false;
+    let loaded = !allowPrivateFields;
+    let saved = null;
+    let loadSerial = 0;
+    const renderFields = () => {
+      if (!fields) return;
+      fields.innerHTML = _peExtraFields.map(([name, english, french]) => {
+        const label = _peFrench() ? french : english;
+        const value = saved?.[name] || '';
+        return canEdit
+          ? `<label>${label}<textarea name="${name}" rows="2" style="${input}">${escapeHtml(value)}</textarea></label>`
+          : `<div style="margin:8px 0 12px;"><strong>${escapeHtml(label)}</strong><div style="white-space:pre-wrap;margin-top:3px;color:#475569;">${escapeHtml(value || _peL('Not recorded.', 'Non renseigné.'))}</div></div>`;
+      }).join('');
+    };
+    const loadSaved = async () => {
+      if (!allowPrivateFields) { loaded = true; return; }
+      const serial = ++loadSerial;
+      loaded = false;
+      saved = null;
+      ok.disabled = true;
+      retry.hidden = true;
+      error.textContent = '';
+      status.textContent = _peL('Loading saved period details…', 'Chargement des détails enregistrés…');
+      renderFields();
+      try {
+        const params = new URLSearchParams({
+          projectId: String(projectId), from: field('from').value, to: field('to').value,
+        });
+        const data = await _pePeriodRequest('GET',
+          `${API}/planning-execution/${encodeURIComponent(activityId)}/period-report?${params.toString()}`);
+        if (serial !== loadSerial) return;
+        saved = data.report || {};
+        canEdit = data.can_edit === true;
+        loaded = true;
+        ok.textContent = canEdit
+          ? _peL('Save and continue', 'Enregistrer et continuer')
+          : _peL('Continue', 'Continuer');
+        status.textContent = canEdit
+          ? _peL('You can edit these period details.', 'Vous pouvez modifier ces détails.')
+          : _peL('Saved values are read-only for your role.', 'Les valeurs enregistrées sont en lecture seule pour votre rôle.');
+        renderFields();
+        ok.disabled = false;
+      } catch (loadError) {
+        if (serial !== loadSerial) return;
+        status.textContent = '';
+        error.textContent = `${_peL('Could not load saved report details:', 'Impossible de charger les détails enregistrés :')} ${loadError.message}`;
+        retry.hidden = false;
+        renderFields();
+      }
+    };
+    box.querySelector('[data-period-cancel]').onclick = () => done(null);
+    field('from').addEventListener('change', loadSaved);
+    field('to').addEventListener('change', loadSaved);
+    retry.onclick = loadSaved;
+    ok.onclick = async () => {
+      if (!field('from').value || !field('to').value || field('from').value > field('to').value) {
+        error.textContent = _peL('Choose a valid period with the start date on or before the end date.',
+          'Choisissez une période valide dont la date de début précède ou correspond à la date de fin.');
+        return;
+      }
+      if (!loaded) return;
+      const value = { from: field('from').value, to: field('to').value };
+      if (allowPrivateFields && canEdit) {
+        _peExtraFields.forEach(([name]) => { value[name] = fields.querySelector(`[name="${name}"]`)?.value.trim() || ''; });
+        ok.disabled = true;
+        error.textContent = '';
+        try {
+          const params = new URLSearchParams({ projectId: String(projectId) });
+          const data = await _pePeriodRequest('PUT',
+            `${API}/planning-execution/${encodeURIComponent(activityId)}/period-report?${params.toString()}`, value);
+          Object.assign(value, data.report || {});
+          done(value);
+        } catch (saveError) {
+          error.textContent = `${_peL('Could not save period details:', 'Impossible d’enregistrer les détails :')} ${saveError.message}`;
+          ok.disabled = false;
+        }
+        return;
+      }
+      if (allowPrivateFields) _peExtraFields.forEach(([name]) => { value[name] = saved?.[name] || ''; });
+      done(value);
+    };
+    document.body.appendChild(box);
+    loadSaved();
+  });
+}
+async function _pePreparePeriodActivityReport(report, options = {}) {
+  const activityId = Number(options.activityId || report?.activity?.id);
+  const projectId = Number(options.projectId || report?.activity?.project_id);
+  if (!activityId || !projectId) throw new Error(_peL('The project for this activity is not available.', 'Le projet de cette activité est introuvable.'));
+  if (options.preparedReport) return options.preparedReport;
+  const allowPrivateFields = report?.viewer?.mode === 'own' && report?.viewer?.side !== 'Client';
+  const period = options.periodReport || await _peAskPeriod(activityId, projectId, report?.as_of_date, allowPrivateFields);
+  if (!period) return null;
+  period.private_notes_hidden = !allowPrivateFields;
+  const periodReport = await _peFetchActivityReport(activityId, projectId, options.verificationId || null, period);
+  periodReport.period_report = period;
+  return { report: periodReport, period, activityId, projectId, verificationId: options.verificationId || null };
+}
+async function _peSimplePdf(title, build, append, fileName, preview) {
+  const { PDFDocument, StandardFonts, rgb } = window.PDFLib;
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica), bold = await doc.embedFont(StandardFonts.HelveticaBold);
+  const clean = (v) => String(v ?? '').replace(/[\u2013\u2014]/g, '-').replace(/[^\x20-\x7e\xa0-\xff]/g, ' ');
+  let page, y;
+  const add = () => { page = doc.addPage([595.28, 841.89]); y = 800; };
+  const need = (h) => { if (y - h < 45) add(); };
+  const wrap = (t, f, s, w) => {
+    const out = []; let line = '';
+    for (let word of clean(t).split(/\s+/)) {
+      while (f.widthOfTextAtSize(word, s) > w) {
+        let n = word.length - 1;
+        while (n > 1 && f.widthOfTextAtSize(word.slice(0, n), s) > w) n--;
+        if (line) out.push(line);
+        out.push(word.slice(0, n)); word = word.slice(n); line = '';
+      }
+      const next = line ? `${line} ${word}` : word;
+      if (f.widthOfTextAtSize(next, s) > w) { if (line) out.push(line); line = word; } else line = next;
+    }
+    if (line) out.push(line);
+    return out;
+  };
+  const text = (t, s = 9, f = font) => {
+    for (const line of wrap(t || _pePdfLabel('noRecords'), f, s, 511)) {
+      need(s + 4);
+      page.drawText(line, { x: 42, y: y - s, size: s, font: f });
+      y -= s + 4;
+    }
+  };
+  const image = async (url, caption) => {
+    try {
+      const safe = _safeHttpsUrl(url);
+      if (!safe) throw new Error(_peL('Photo link is not available.', 'Le lien de la photo est indisponible.'));
+      const response = await fetch(safe, { mode: 'cors' });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const bitmap = await createImageBitmap(await response.blob());
+      const canvas = document.createElement('canvas');
+      const scale = Math.min(1, 960 / bitmap.width, 720 / bitmap.height);
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      bitmap.close();
+      const jpeg = await new Promise((resolve, reject) => canvas.toBlob((blob) =>
+        blob ? resolve(blob) : reject(new Error('Could not convert the photo to JPEG.')), 'image/jpeg', 0.88));
+      const embedded = await doc.embedJpg(await jpeg.arrayBuffer());
+      const maxWidth = 240, maxHeight = 150;
+      const factor = Math.min(maxWidth / embedded.width, maxHeight / embedded.height, 1);
+      const width = embedded.width * factor, height = embedded.height * factor;
+      need(height + 22);
+      page.drawImage(embedded, { x: 42, y: y - height, width, height });
+      y -= height + 4;
+      text(caption, 8);
+    } catch (imageError) {
+      console.warn('Activity report photo could not be embedded:', imageError);
+      text(`${_peL('Photo could not be embedded', 'La photo n’a pas pu être intégrée')}: ${caption} (${imageError.message || 'unknown error'})`, 8);
+    }
+  };
+  let section = 0;
+  const head = (label) => { y -= 8; need(50); text(`${++section}. ${label}`, 11, bold); };
+  const table = (rows) => {
+    if (rows.length < 2) return text(_pePdfLabel('noRecords'));
+    const width = 511 / rows[0].length;
+    rows.forEach((row, index) => {
+      const f = index ? font : bold;
+      const cells = row.map((cell) => wrap(cell ?? '-', f, 8, width - 8));
+      const height = Math.max(...cells.map((cell) => cell.length)) * 10 + 6;
+      need(height);
+      cells.forEach((lines, column) => {
+        page.drawRectangle({ x: 42 + column * width, y: y - height, width, height, borderColor: rgb(0.8, 0.82, 0.85), borderWidth: 0.4 });
+        lines.forEach((line, lineIndex) => page.drawText(line, { x: 46 + column * width, y: y - 11 - lineIndex * 10, size: 8, font: f }));
+      });
+      y -= height;
+    });
+    y -= 4;
+  };
+  const chart = (rows) => {
+    need(84);
+    rows.forEach((row, index) => {
+      const top = y - index * 24;
+      const value = Math.max(0, Math.min(100, Number(row.value) || 0));
+      page.drawText(clean(row.label), { x: 42, y: top - 8, size: 8, font });
+      page.drawRectangle({ x: 155, y: top - 10, width: 310, height: 12, color: rgb(0.92, 0.94, 0.96) });
+      page.drawRectangle({ x: 155, y: top - 10, width: 3.1 * value, height: 12,
+        color: index === 0 ? rgb(0.35, 0.45, 0.58) : index === 1 ? rgb(0.05, 0.48, 0.45) : rgb(0.22, 0.55, 0.34) });
+      page.drawText(`${value}%`, { x: 474, y: top - 8, size: 8, font: bold });
+    });
+    y -= rows.length * 24 + 6;
+  };
+  add(); text(title, 16, bold);
+  await build({ head, text, table, image, chart });
+  if (append?.length) await _peAppendReportPdfs(doc, append);
+  const url = URL.createObjectURL(new Blob([await doc.save()], { type: 'application/pdf' }));
+  if (preview) return _openAttachmentPreviewModal(url, fileName, title, 'application/pdf');
+  const anchor = document.createElement('a');
+  anchor.href = url; anchor.download = fileName; document.body.appendChild(anchor); anchor.click(); anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+const _peSignRows = [
+  [_peL('Role', 'Rôle'), _peL('Name', 'Nom'), _peL('Signature', 'Signature'), _peL('Date', 'Date')],
+  [_peL('Prepared by', 'Préparé par'), ' ', ' ', ' '],
+  [_peL('Checked by', 'Vérifié par'), ' ', ' ', ' '],
+  [_peL('Approved by', 'Approuvé par'), ' ', ' ', ' '],
+];
+const _peOriginalActivityPdf = window._peDownloadActivityReportPdf;
+window._peDownloadActivityReportPdf = async function (report, items = [], options = {}) {
+  if (report?.viewer?.mode === 'client' || report?.viewer?.side === 'Client')
+    return _peOriginalActivityPdf(report, items, options);
+  if (!window.PDFLib) throw new Error(_peL('The PDF library is unavailable. Reload the page and try again.',
+    'La bibliothèque PDF est indisponible. Rechargez la page.'));
+  const prepared = await _pePreparePeriodActivityReport(report, options);
+  if (!prepared) return;
+  const data = prepared.report;
+  const x = prepared.period;
+  const a = data.activity || {}, p = data.progress || {}, q = data.quantities || {}, unit = q.unit || a.unit || '';
+  const num = (value) => value == null ? '-' : `${Math.round(value * 100) / 100}${unit ? ` ${unit}` : ''}`;
+  const day = (entry) => String(entry.date || '').slice(0, 10);
+  const log = data.daily_log || [];
+  const sum = (list) => list.reduce((total, entry) => total + (Number(entry.quantity) || 0), 0);
+  const split = (list) => {
+    const before = sum(list.filter((entry) => day(entry) < x.from));
+    const now = sum(list.filter((entry) => day(entry) >= x.from && day(entry) <= x.to));
+    return [num(before), num(now), num(before + now)];
+  };
+  const counted = ['quantity', 'count'].includes(String(a.activity_type || '').toLowerCase());
+  const groups = new Map();
+  log.forEach((entry) => {
+    const key = entry.task_title || _peL('Task', 'Tâche');
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(entry);
+  });
+  const ranked = [...groups].sort((left, right) => sum(right[1]) - sum(left[1]));
+  const work = ranked.slice(0, 15).map(([key, list]) => [key, ...split(list)]);
+  if (ranked.length > 15) work.push([`${_peL('Other work', 'Autres travaux')} (${ranked.length - 15})`, ...split(ranked.slice(15).flatMap((group) => group[1]))]);
+  const inPeriod = (list) => (list || []).filter((entry) =>
+    !entry.date || (day(entry) >= x.from && day(entry) <= x.to));
+  const rows = data.resources?.rows || [];
+  const resources = (types) => [
+    [_pePdfLabel('resource'), _pePdfLabel('plannedCol'), _pePdfLabel('thisPeriod'),
+      _pePdfLabel('toDate'), _pePdfLabel('hoursThis'), _pePdfLabel('hoursDate')],
+    ...rows.filter((row) => types.includes(String(row.type).toLowerCase())).map((row) => [
+      row.name, `${row.planned_quantity ?? '-'} ${row.unit || ''}`,
+      `${row.period_used_quantity ?? '-'} ${row.unit || ''}`, `${row.used_quantity ?? '-'} ${row.unit || ''}`,
+      row.period_used_hours ?? '-', row.used_hours ?? '-',
+    ]),
+  ];
+  const hasCustomReports = (data.tasks || []).some((task) => task.report_mode === 'pdf');
+  const periodText = (value) => x.private_notes_hidden ? _pePdfLabel('privateNotes') : (value || _pePdfLabel('noRecords'));
+  const pace = Number(p.achieved_pace), left = Number(q.remaining);
+  const checks = data.quality?.checklists || [], holds = data.quality?.hold_points || [];
+  const certificates = data.certificates || [];
+  return _peSimplePdf(_pePdfLabel('progressTitle'), async ({ head, text, table, image }) => {
+    head(_pePdfLabel('identification'));
+    table([[_pePdfLabel('activity'), _pePdfLabel('milestone'), _pePdfLabel('period'), _pePdfLabel('status')],
+      [a.title, a.milestone?.title, `${x.from} ${_peL('to', 'au')} ${x.to}`, a.status]]);
+    head(_pePdfLabel('executive')); text(periodText(x.summary));
+    head(_pePdfLabel('work'));
+    if (counted) table([[_peL('Work item', 'Élément de travail'), _peL('Previous', 'Précédent'),
+      _pePdfLabel('thisPeriod'), _pePdfLabel('toDate')], ...work]);
+    else text(`${inPeriod(log).length} ${_peL('approved reports in this period.', 'rapports approuvés sur cette période.')}`);
+    head(_peL('Daily log', 'Journal quotidien'));
+    const daily = inPeriod(log);
+    table([[_pePdfLabel('date'), _pePdfLabel('task'), _peL('Work completed', 'Travaux exécutés'),
+      _pePdfLabel('quantities'), _pePdfLabel('toDate')],
+      ...daily.map((entry) => [day(entry), entry.task_title, entry.work_done,
+        counted ? num(entry.quantity) : '-', counted ? num(entry.running_total) : '-'])]);
+    head(_pePdfLabel('programme'));
+    text(`${_peL('As of', 'Au')} ${data.as_of_date}: ${_peL('planned', 'prévu')} ${p.planned_today_pct ?? '-'}%, ${_peL('claimed', 'déclaré')} ${p.claimed_pct ?? '-'}%, ${_peL('certified', 'certifié')} ${p.certified_pct ?? '-'}%, ${_peL('variance', 'écart')} ${p.variance_pct ?? '-'}%. ${a.start_date || '-'} ${_peL('to', 'au')} ${a.end_date || '-'}.`);
+    chart([
+      { label: _peL('Planned', 'Prévu'), value: p.planned_today_pct },
+      { label: _peL('Claimed', 'Déclaré'), value: p.claimed_pct },
+      { label: _peL('Certified', 'Certifié'), value: p.certified_pct },
+    ]);
+    text(pace > 0 && left > 0
+      ? `${_peL('Estimate:', 'Estimation :')} ${Math.ceil(left / pace)} ${_peL('more working days at the current pace.', 'jours ouvrables supplémentaires au rythme actuel.')}`
+      : _pePdfLabel('noFinish'));
+    head(_pePdfLabel('quantities'));
+    if (counted) table([[_peL('Planned', 'Prévu'), _peL('Previous', 'Précédent'), _pePdfLabel('thisPeriod'),
+      _pePdfLabel('toDate'), _peL('Remaining', 'Restant')], [num(q.planned), ...split(log),
+      q.planned == null ? '-' : num(Math.max(0, q.planned - sum(log)))]]);
+    else text(_peL('This activity is not measured by quantity.', 'Cette activité n’est pas mesurée en quantité.'));
+    head(_pePdfLabel('resources'));
+    if (hasCustomReports) text(_pePdfLabel('customReports'));
+    else table(resources(['manpower', 'equipment']));
+    head(_pePdfLabel('materials'));
+    if (hasCustomReports) text(_pePdfLabel('customReports'));
+    else table(resources(['material']));
+    text(`${_pePdfLabel('delivered')}: ${periodText(x.delivered)}`);
+    head(_pePdfLabel('quality'));
+    text(`${_peL('Checklist items done:', 'Éléments de liste de contrôle terminés :')} ${checks.reduce((total, item) => total + (Number(item.done) || 0), 0)} ${_peL('of', 'sur')} ${checks.reduce((total, item) => total + (Number(item.items) || 0), 0)}. ${_peL('Hold points not verified:', 'Points d’arrêt non vérifiés :')} ${holds.filter((item) => !item.verified_at).length}. ${_peL('Rework items:', 'Éléments de reprise :')} ${(data.quality?.rework || []).length}.`);
+    head(_pePdfLabel('safety')); text(periodText(x.incidents));
+    inPeriod(data.safety).forEach((entry) => text(`${day(entry)}: ${entry.note || ''}`));
+    head(_pePdfLabel('delays'));
+    table([[_pePdfLabel('date'), _peL('Cause', 'Cause'), _peL('Days', 'Jours'), _pePdfLabel('notes')],
+      ...inPeriod(data.delays).map((entry) => [day(entry), entry.cause, entry.days, entry.text])]);
+    text(`${_pePdfLabel('recovery')}: ${periodText(x.recovery)}`);
+    head(_pePdfLabel('changes')); text(periodText(x.changes));
+    head(_pePdfLabel('next')); text(x.private_notes_hidden ? (data.next_period?.text || _pePdfLabel('noRecords'))
+      : (x.next || data.next_period?.text || _pePdfLabel('noRecords')));
+    head(_pePdfLabel('photos'));
+    const photos = inPeriod(data.photos);
+    if (!photos.length) text(_pePdfLabel('noRecords'));
+    for (const photo of photos.slice(0, 8))
+      await image(photo.file_url, `${day(photo)} ${photo.task_title || ''} ${photo.file_name || ''}`);
+    if (photos.length > 8) text(`${photos.length - 8} ${_peL('additional photos omitted.', 'photos supplémentaires non affichées.')}`);
+    head(_pePdfLabel('certificates'));
+    table([[_pePdfLabel('certificate'), _pePdfLabel('date'), _pePdfLabel('status'), _pePdfLabel('claimed'),
+      _pePdfLabel('certified'), _pePdfLabel('notes')],
+      ...certificates.map((certificate) => [
+        certificate.certificate_no ?? certificate.verification_id, certificate.decided_at,
+        certificate.status, certificate.claimed_pct == null ? '-' : `${certificate.claimed_pct}%`,
+        certificate.certified_pct == null ? '-' : `${certificate.certified_pct}%`,
+        certificate.note || certificate.reason || '',
+      ])]);
+    head(_pePdfLabel('signoff')); table(_peSignRows);
+  }, items, `Activity_Progress_${x.to}.pdf`, options.preview);
+};
+window._peDownloadActivityPlanPdf = function (report) {
+  const a = report.activity || {}, q = report.quantities || {}, unit = q.unit || a.unit || '';
+  return _peSimplePdf(_pePdfLabel('planTitle'), async ({ head, text, table }) => {
+    head(_pePdfLabel('identification'));
+    table([[_pePdfLabel('activity'), _pePdfLabel('milestone'), _peL('Share of milestone', 'Part du jalon')],
+      [a.title, a.milestone?.title, a.milestone_weight_pct == null ? '-' : `${a.milestone_weight_pct}%`]]);
+    head(_pePdfLabel('scope')); text(a.description);
+    head(_pePdfLabel('finished')); text(a.done_when);
+    head(_pePdfLabel('programme')); text(`${a.start_date || '-'} ${_peL('to', 'au')} ${a.end_date || '-'}`);
+    head(_pePdfLabel('planned')); text(q.planned == null ? '' : `${q.planned} ${unit}`);
+    head(_pePdfLabel('breakdown'));
+    table([[_pePdfLabel('taskAndDates'), _pePdfLabel('workPackage'), _pePdfLabel('share'),
+      _pePdfLabel('planned'), _pePdfLabel('holdPoints')],
+      ...(report.tasks || []).map((task) => [
+        `${task.title} (${task.start_date || '-'} ${_peL('to', 'au')} ${task.end_date || '-'})`,
+        task.work_package || task.description || '-', `${task.weight_pct ?? '-'}%`,
+        task.target_quantity == null ? '-' : `${task.target_quantity} ${unit}`,
+        (task.hold_points || []).join(', ') || '-',
+      ])]);
+    head(_pePdfLabel('plannedResources'));
+    table([[_peL('Type', 'Type'), _pePdfLabel('resource'), _pePdfLabel('planned'), _peL('Hours', 'Heures')],
+      ...(report.resources?.rows || []).filter((row) => row.linked !== false).map((row) =>
+        [row.type, row.name, `${row.planned_quantity ?? '-'} ${row.unit || ''}`, row.planned_hours ?? '-'])]);
+    head(_pePdfLabel('signoff')); table(_peSignRows);
+  }, [], 'Activity_Plan.pdf', true);
+};
+window._peAskPeriod = _peAskPeriod;
+</script>
 </body>
 </html>
