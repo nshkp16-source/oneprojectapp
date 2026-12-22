@@ -1330,6 +1330,9 @@
     #bottomContent .bottom-item-focused[data-tab-key="planning-execution"] > .pe-row-head .pe-line,
     #bottomContent .bottom-item-focused[data-tab-key="planning-execution"] > .pe-row-head .pe-row-side { display: none; }
     #bottomContent .bottom-item-focused[data-tab-key="planning-execution"] > .pe-row-head { cursor: default; }
+    .pe-row.pe-open > .pe-row-head .pe-row-meta,
+    .pe-row.pe-open > .pe-row-head .pe-row-bar,
+    .pe-row.pe-open > .pe-row-head .pe-line { display: none; }
     .pe-line { margin-top: 6px; font-size: 12px; color: #475569; }
     .pe-line--warn { color: #92400e; font-weight: 600; }
     .pe-line--soon { color: #92400e; font-weight: 600; }
@@ -24258,11 +24261,16 @@ async function _wcDownloadTaskPdf(task, entries, checklists, options = {}) {
   await _peAppendReportPdfs(pdfDoc, options.appendPdfs || []);
   const bytes = await pdfDoc.save();
   const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = single
+  const fileName = single
     ? `Task_Report_${plain(task.id || 'task')}_${plain(onlyId)}_${generated}.pdf`
     : `Task_Full_Report_${plain(task.id || 'task')}_${generated}.pdf`;
+  if (options.preview) {
+    _openAttachmentPreviewModal(url, fileName, 'Task report', 'application/pdf');
+    return;
+  }
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = fileName;
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();
@@ -24489,10 +24497,19 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
     .sort((a, b) => String(a.report_date || '').localeCompare(String(b.report_date || ''))
       || String(a.submitted_at || '').localeCompare(String(b.submitted_at || ''))
       || Number(a.id) - Number(b.id)) : [];
+  const reportModeOf = (task) => task.effective_report_mode
+    || (task.report_mode && task.report_mode !== 'inherit' ? task.report_mode : activity.report_mode);
+  // A custom-template task lists the uploaded PDF. A system-form task lists a PDF built from the report.
+  const hasCustomPdf = (task, report) => reportModeOf(task) !== 'system'
+    && taskReportPdfs.some((item) => String(item.id) === String(report.id));
+  const showSystemReports = !clientView && !(viewerSide === 'Consultant' && activity.side === 'Contractor');
   const taskReportGroups = tasks.map((task, taskIndex) => ({
     task,
     taskIndex,
-    reports: taskReportPdfs.filter((report) => String(report.task_id) === String(task.id)),
+    reports: (clientView ? [] : [...reports])
+      .filter((report) => String(report.task_id) === String(task.id)
+        && (hasCustomPdf(task, report) || (showSystemReports && reportModeOf(task) !== 'pdf')))
+      .sort((a, b) => String(a.report_date || '').localeCompare(String(b.report_date || ''))),
   })).filter((group) => group.reports.length);
   const reportDateTime = (report) => {
     const date = dateText(report.report_date);
@@ -24513,7 +24530,8 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
     <div class="pe-label">Report files</div>
     <div style="margin-top:7px;">
       ${reportFileRow('Activity progress report', 'Generated activity progress, chart and daily log.',
-        '<button type="button" class="rc-btn rc-btn--sm" data-pe-summary-preview>Preview</button>')}
+        '<button type="button" class="rc-btn rc-btn--sm" data-pe-summary-preview>Preview</button>',
+        '<button type="button" class="rc-btn rc-btn--sm pe-report-download" data-pe-download-report>Download</button>')}
       ${plannedActivityPdf
         ? reportFileRow('Planned activity document',
           escapeHtml(plannedActivityPdf.file_name || 'Activity plan.pdf'), previewFileButton(plannedActivityPdf))
@@ -24523,16 +24541,27 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
         ? taskReportGroups.map(({ task, taskIndex, reports: taskReports }) => `
           <div style="padding:9px 0;border-top:1px solid #e2e8f0;">
             <strong style="display:block;font-size:12px;color:#1e293b;">Task ${taskIndex + 1}: ${escapeHtml(task.title || 'Task')}</strong>
-            ${taskReports.map((report) => `
+            ${taskReports.map((report) => {
+              const custom = hasCustomPdf(task, report);
+              const name = custom ? (report.attachment_name || 'Task report.pdf') : 'Task report (system form).pdf';
+              const ids = `data-task-id="${escapeHtml(String(task.id))}" data-report-id="${escapeHtml(String(report.id))}"`;
+              const buttons = custom
+                ? `${previewFileButton({ file_name: name, file_url: report.attachment_url })}
+                  <button type="button" class="rc-btn rc-btn--sm" data-ev-download
+                    data-ev-url="${escapeHtml(_safeHttpsUrl(report.attachment_url))}" data-ev-name="${escapeHtml(name)}">Download</button>`
+                : `<button type="button" class="rc-btn rc-btn--sm" data-pe-sys-report="preview" ${ids}>Preview</button>
+                  <button type="button" class="rc-btn rc-btn--sm" data-pe-sys-report="download" ${ids}>Download</button>`;
+              return `
               <div style="display:flex;align-items:center;gap:10px;padding:7px 0 0 12px;flex-wrap:wrap;">
                 <div style="flex:1;min-width:180px;">
                   <div style="font-size:11px;color:#64748b;">${escapeHtml(reportDateTime(report))}</div>
-                  <div style="margin-top:2px;font-size:12px;color:#334155;overflow-wrap:anywhere;">${escapeHtml(report.attachment_name || 'Task report.pdf')}</div>
+                  <div style="margin-top:2px;font-size:12px;color:#334155;overflow-wrap:anywhere;">${escapeHtml(name)}</div>
                 </div>
-                ${previewFileButton({ file_name: report.attachment_name || 'Task report.pdf', file_url: report.attachment_url })}
-              </div>`).join('')}
+                ${buttons}
+              </div>`;
+            }).join('')}
           </div>`).join('')
-        : reportFileRow('Task reports', 'No completed task-report PDFs are available.',
+        : reportFileRow('Task reports', 'No approved task reports yet.',
           '<span style="font-size:11px;color:#64748b;">None</span>')}
     </div>
   </section>`;
@@ -24562,7 +24591,14 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
   const overview = `
     <section style="display:grid;gap:12px;">
       <div class="pe-panel" style="display:grid;gap:14px;">
-        <div class="pe-label">Activity overview</div>
+        ${milestoneTitle ? `<div style="padding-bottom:10px;border-bottom:1px solid #e2e8f0;font-size:13px;color:#475569;">
+          <span>${isMilestoneDriving ? 'Counts toward' : 'Milestone'}</span>
+          <button type="button" class="pe-crumb" style="margin-left:4px;font-weight:700;" data-pe-action="open-milestone"
+            data-milestone-kind="${activity.baseline_milestone_id ? 'baseline' : 'additional'}"
+            data-milestone-id="${escapeHtml(String(activity.baseline_milestone_id || activity.additional_milestone_id || ''))}"
+            data-milestone-title="${escapeHtml(milestoneTitle)}">${escapeHtml(milestoneTitle)}</button>
+          ${isMilestoneDriving ? `<div style="margin-top:3px;font-size:12px;">${weightPct}% share · ${certifiedContribution}% certified</div>` : ''}
+        </div>` : ''}
         <div>
           <div style="display:flex;align-items:flex-end;gap:14px;flex-wrap:wrap;">
             <div>
@@ -24577,32 +24613,20 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
           </div>
           ${clientView ? '' : `<div style="margin-top:6px;font-size:12px;color:${planLine === 'On plan' ? '#475569' : '#b45309'};">${escapeHtml(planLine)}</div>`}
         </div>
-        ${isMilestoneDriving
-          ? `<div style="padding:9px 10px;border:1px solid #dbe3ec;background:#f8fafc;">
-              <div style="font-size:11px;color:#64748b;">Counts toward</div>
-              <div style="margin-top:3px;font-size:13px;font-weight:700;color:#1e293b;">
-                ${milestoneTitle ? `${escapeHtml(milestoneTitle)} · ` : ''}${weightPct}% share · ${certifiedContribution}% certified
-              </div>
+        ${!milestoneTitle && !clientView && activity.side === 'Contractor'
+          ? `<div style="font-size:13px;color:#475569;">Not linked to a milestone
+              ${canEditActivity ? '<button type="button" class="rc-btn rc-btn--sm" data-wf-open-edit style="margin-left:8px;">Link to a milestone</button>' : ''}
             </div>`
-          : (!clientView && activity.side === 'Contractor'
-            ? `<div style="padding:9px 10px;border:1px solid #dbe3ec;background:#f8fafc;">
-                <div style="font-size:11px;color:#64748b;">Milestone</div>
-                <div style="margin-top:3px;font-size:13px;font-weight:700;color:#475569;">Not linked to a milestone</div>
-                ${canEditActivity ? '<button type="button" class="rc-btn rc-btn--sm" data-wf-open-edit style="margin-top:8px;">Link to a milestone</button>' : ''}
-              </div>`
-            : '')}
+          : ''}
         ${quantityText ? `<div><div class="pe-label">Quantity</div><div style="margin-top:4px;font-size:13px;font-weight:600;">${escapeHtml(quantityText)}</div></div>` : ''}
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;">
           <div><div class="pe-label">Dates</div><div style="margin-top:4px;font-size:13px;">${escapeHtml(dateText(start))} – ${escapeHtml(dateText(end))}</div><div style="margin-top:3px;font-size:12px;color:#b45309;">${escapeHtml(dateStatus)}</div></div>
-          <div><div class="pe-label">Attention</div><div style="margin-top:4px;font-size:13px;">${escapeHtml(attentionText)}</div></div>
+          ${attentionText !== 'No immediate action' ? `<div><div class="pe-label">Attention</div><div style="margin-top:4px;font-size:13px;">${escapeHtml(attentionText)}</div></div>` : ''}
         </div>
         <div><div class="pe-label">Latest update</div><div style="margin-top:4px;font-size:13px;line-height:1.5;">${escapeHtml(latestUpdate)}</div></div>
         ${activity.done_when ? `<div><div class="pe-label">Done when</div><div style="margin-top:4px;font-size:13px;">${escapeHtml(activity.done_when)}</div></div>` : ''}
       </div>
       ${reportFilesOverview}
-      <div style="display:flex;justify-content:flex-start;">
-        <button type="button" class="rc-btn pe-report-download" data-pe-download-report>Download activity report</button>
-      </div>
       ${plannedResources.length && !clientView ? `<details class="pe-panel pe-fold">
         <summary><span class="pe-label">Planned resources</span><span class="pe-fold-hint" aria-hidden="true"></span></summary>
         <div style="margin-top:8px;">${plannedResourceHtml}</div>
@@ -24742,26 +24766,49 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
   };
   return `
     <div style="background:var(--section-bg);border:1px solid var(--section-border);border-radius:var(--section-radius);overflow:clip;">
-      <nav aria-label="Where you are" class="pe-crumbs">
-        ${milestoneTitle ? `<button type="button" class="pe-crumb" data-pe-action="open-milestone"
-          data-milestone-kind="${activity.baseline_milestone_id ? 'baseline' : 'additional'}"
-          data-milestone-id="${escapeHtml(String(activity.baseline_milestone_id || activity.additional_milestone_id || ''))}"
-          data-milestone-title="${escapeHtml(milestoneTitle)}">${escapeHtml(milestoneTitle)}</button><span class="pe-crumb-sep" aria-hidden="true">›</span>` : ''}
-        <span class="pe-crumb pe-crumb--here" aria-current="page">${escapeHtml(activity.title || 'Activity')}</span>
-      </nav>
-      <div class="pe-kpis">
-        ${(() => {
-          const kpi = (label, value, color) => `<div class="pe-kpi"><div class="pe-kpi-l">${label}</div><div class="pe-kpi-v"${color ? ` style="color:${color};"` : ''}>${value}</div></div>`;
-          if (clientView) return kpi('Certified', `${certified}%`, '#0f766e');
-          return kpi('Claimed', `${progress}%`) + kpi('Certified', `${certified}%`, '#0f766e');
-        })()}
-      </div>
       ${tabs.length > 1 ? `<nav aria-label="Activity details" class="detail-tab-list">${tabButtons}</nav>` : ''}
       <div style="padding:16px;background:#f8fafc;">${tabs.map(([id]) => `<div data-pe-pane="${id}" style="display:${id === activeTab ? 'block' : 'none'};">${panes[id] || ''}</div>`).join('')}</div>
       ${primaryBar}
     </div>`;
 }
 
+
+// Builds one system-form report as a PDF, using the same data Work Centre uses.
+async function _peSystemTaskReport(card, taskId, reportId, preview) {
+  const projectId = encodeURIComponent(localStorage.getItem('activeProjectId'));
+  const id = encodeURIComponent(taskId);
+  const load = async (url) => {
+    const res = await _wcFetch(url);
+    const data = res ? await res.json().catch(() => ({})) : {};
+    if (!res || !res.ok) throw new Error(data.error || 'Could not load this task report.');
+    return data;
+  };
+  const [progress, extras] = await Promise.all([
+    load(`${API}/work-center-progress/${id}?projectId=${projectId}`),
+    load(`${API}/work-center/${id}/card?projectId=${projectId}`),
+  ]);
+  const activity = card.activity || {};
+  const task = {
+    activity_id: activity.id,
+    activity_title: activity.title,
+    activity_type: activity.activity_type,
+    activity_unit: activity.unit,
+    activity_done_when: activity.done_when,
+    activity_planned_quantity: activity.planned_quantity,
+    activity_milestone_title: activity.baseline_milestone_title || activity.additional_milestone_title || activity.milestone_name,
+    ...(card.tasks || []).find((item) => String(item.id) === String(taskId)),
+    ...(recordsCache['work-center'] || []).find((item) => String(item.id) === String(taskId)),
+  };
+  const entries = progress.entries || [];
+  const memberNames = new Map();
+  entries.forEach((entry) => {
+    const name = entry.member_title || entry.member_name || entry.member_email;
+    if (entry.member_id != null && name) memberNames.set(String(entry.member_id), name);
+  });
+  await _wcDownloadTaskPdf(task, entries, extras.checklists || [], {
+    onlyEntryId: reportId, location: extras.location || {}, memberNames, preview,
+  });
+}
 
 function _peCertificationPanel(activity, tasks, reports, verifications, rework, viewerSide) {
   const pending = verifications.filter(item => item.status === 'pending');
@@ -25441,6 +25488,18 @@ function _peWireActivityCard(recordId, card, cachedRecord, verificationData) {
   }));
   container.querySelectorAll('[data-pe-csec-back]').forEach(button => button.addEventListener('click', () => {
     closeSections(button.closest('[data-pe-csec-root]'));
+  }));
+  container.querySelectorAll('[data-pe-sys-report]').forEach(button => button.addEventListener('click', async () => {
+    button.disabled = true;
+    try {
+      await _peSystemTaskReport(card, button.dataset.taskId, button.dataset.reportId,
+        button.dataset.peSysReport === 'preview');
+    } catch (error) {
+      console.error('Task report PDF failed:', error);
+      _peShowActivityNotice(recordId, error.message || 'Could not create the task report.', true);
+    } finally {
+      button.disabled = false;
+    }
   }));
   container.querySelectorAll('[data-pe-download-report]').forEach(button => button.addEventListener('click', async () => {
     button.disabled = true;
