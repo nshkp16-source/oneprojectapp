@@ -5987,6 +5987,12 @@ Object.assign(OPA_FR, {
   "1. Select activity categories": "1. Sélectionner les catégories d'activité",
   "Custom activity: type only the key details here, then attach the full activity document.": "Activité personnalisée : saisissez seulement les détails essentiels, puis joignez le document complet de l'activité.",
   "Activity document (PDF) *": "Document de l'activité (PDF) *",
+  "Activity plan document": "Document de planification de l'activité",
+  "Activity plan report": "Rapport de planification de l'activité",
+  "Supporting documents": "Documents justificatifs",
+  "No uploaded plan document found.": "Aucun document de planification téléversé.",
+  "Downloaded separately as a ZIP; not merged into the report PDF.": "Téléchargés séparément dans un ZIP ; non fusionnés au rapport PDF.",
+  "Show documents": "Afficher les documents",
   "The full description that readers use to understand this activity: scope, method, drawings and finish conditions. Maximum 10 MB.": "La description complète qui permet aux lecteurs de comprendre l'activité : portée, méthode, plans et conditions d'achèvement. 10 Mo maximum.",
   "Attach the activity document (PDF).": "Joignez le document de l'activité (PDF).",
   "Current document": "Document actuel",
@@ -23219,8 +23225,17 @@ function _peActivityReportHtml(report) {
           <div style="font-size:11px;color:#64748b;">${escapeHtml(row.type || 'resource')} · Planned ${row.planned_quantity != null ? `${escapeHtml(String(row.planned_quantity))} ${escapeHtml(row.unit || '')}` : '—'} · Used ${escapeHtml(String(row.used_quantity ?? 0))} ${escapeHtml(row.unit || '')}${row.planned_hours != null || row.used_hours != null ? ` · Hours ${row.used_hours == null ? '0' : escapeHtml(String(row.used_hours))} used${row.planned_hours != null ? ` of ${escapeHtml(String(row.planned_hours))} planned` : ''}` : ''}${row.linked === false ? ' · Unplanned' : ''}</div>
         </div>`)
     : '<div style="padding:8px 0;color:#64748b;">No planned resources recorded.</div>';
+  const activityPlanFile = activity.report_mode === 'pdf' ? activity.planned_pdf : null;
+  const activityPlanUrl = _safeHttpsUrl(activityPlanFile?.file_url);
+  const activitySupportingFiles = attachments.filter((file) =>
+    file.scope === 'activity' && _safeHttpsUrl(file.file_url) !== activityPlanUrl);
   const attachmentGroups = [
-    { title: 'Activity supporting documents', rows: attachments.filter((file) => file.scope === 'activity') },
+    ...(activityPlanFile ? [{ title: 'Activity plan document', rows: [{
+      file_name: activityPlanFile.file_name || 'Activity plan.pdf',
+      file_url: activityPlanFile.file_url,
+      scope: 'activity',
+    }] }] : []),
+    { title: 'Activity supporting documents', rows: activitySupportingFiles },
     ...[...new Set(attachments.filter((file) => file.scope !== 'activity').map((file) => file.task_title || 'Task'))]
       .map((taskTitle) => ({ title: `Task: ${taskTitle}`, rows: attachments.filter((file) => file.scope !== 'activity' && (file.task_title || 'Task') === taskTitle) })),
   ].filter((group) => group.rows.length);
@@ -23495,11 +23510,15 @@ function _peLatestTaskReportItems(items) {
   return items.filter((item) => latestReportByTask.get(taskKey(item)) === reportKey(item));
 }
 
-function _peChooseActivityReportPackage({ plannedItem, taskReports, otherFiles, onPreview }) {
+function _peChooseActivityReportPackage({
+  plannedItem, taskReports, supportingFiles = [], otherFiles, onPreview,
+}) {
   const planned = plannedItem && _safeHttpsUrl(plannedItem.file_url) ? plannedItem : null;
   const tasks = Array.isArray(taskReports)
     ? taskReports.filter((item) => item?.generated_pdf || _safeHttpsUrl(item.file_url)) : [];
   const latestTasks = _peLatestTaskReportItems(tasks);
+  const supporting = Array.isArray(supportingFiles)
+    ? supportingFiles.filter((item) => _safeHttpsUrl(item.file_url)) : [];
   const other = Array.isArray(otherFiles) ? otherFiles.filter((item) => _safeHttpsUrl(item.file_url)) : [];
   const taskRows = tasks.map((item, index) => `
     <label style="display:flex;align-items:flex-start;gap:8px;padding:7px 0;border-top:1px solid #e2e8f0;font-size:12px;color:#334155;">
@@ -23522,10 +23541,19 @@ function _peChooseActivityReportPackage({ plannedItem, taskReports, otherFiles, 
       <h5>Download activity report</h5>
       <label class="rc-download-choice"><input type="checkbox" checked disabled><span><strong>Activity progress report (always included)</strong></span></label>
       ${planned
-        ? `<label class="rc-download-choice"><input type="checkbox" data-activity-include-plan checked><span><strong>Supporting document</strong><small>${escapeHtml(planned.file_name || 'Supporting document.pdf')}</small></span></label>`
-        : '<p class="rc-download-hint">No supporting documents attached.</p>'}
+        ? `<label class="rc-download-choice"><input type="checkbox" data-activity-include-plan checked><span><strong>Activity plan document</strong><small>${escapeHtml(planned.file_name || 'Activity plan.pdf')}</small></span></label>`
+        : ''}
     </div>
     ${taskOptions}
+    ${supporting.length ? `<div class="rc-download-group">
+      <label class="rc-download-choice"><input type="checkbox" data-activity-include-supporting><span>
+        <strong>Supporting documents (${supporting.length})</strong><small>Downloaded separately as a ZIP; not merged into the report PDF.</small>
+      </span></label>
+      <details style="margin:5px 0 0 24px;font-size:11px;color:#64748b;">
+        <summary style="cursor:pointer;">Show documents</summary>
+        <ul style="margin:6px 0;padding-left:18px;">${supporting.map((item) => `<li>${escapeHtml(item.file_name || 'Supporting document')}</li>`).join('')}</ul>
+      </details>
+    </div>` : ''}
     ${other.length ? `<div class="rc-download-group">
       <label class="rc-download-choice"><input type="checkbox" data-activity-include-other><span>
         <strong>Other files (${other.length})</strong><small>Downloaded separately as a ZIP; not converted to PDF.</small>
@@ -23564,11 +23592,14 @@ function _peChooseActivityReportPackage({ plannedItem, taskReports, otherFiles, 
           .map((checkbox) => tasks[Number(checkbox.dataset.activityTaskReportIndex)]).filter(Boolean)
         : latestTasks;
       const baseItems = planned && modal.body.querySelector('[data-activity-include-plan]')?.checked
-        ? [{ ...planned, title: 'Supporting document' }] : [];
+        ? [{ ...planned, title: 'Activity plan document' }] : [];
       return {
         baseItems,
         appendItems: selectedTasks,
-        otherFiles: modal.body.querySelector('[data-activity-include-other]')?.checked ? other : [],
+        otherFiles: [
+          ...(modal.body.querySelector('[data-activity-include-supporting]')?.checked ? supporting : []),
+          ...(modal.body.querySelector('[data-activity-include-other]')?.checked ? other : []),
+        ],
       };
     };
     modal.foot.querySelector('[data-activity-package-cancel]')?.addEventListener('click', () => finish(null));
@@ -23594,20 +23625,30 @@ function _peChooseActivityReportPackage({ plannedItem, taskReports, otherFiles, 
 }
 
 async function _peActivityReportPackage(report, onPreview, generatedTaskReports = []) {
-  const plannedItem = report?.activity?.planned_pdf || null;
+  const customActivityMode = report?.activity?.report_mode === 'pdf';
+  const plannedItem = customActivityMode ? report?.activity?.planned_pdf || null : null;
   const taskReports = [..._peActivityReportTaskItems(report), ...generatedTaskReports]
     .sort((a, b) => String(a.report_date || '').localeCompare(String(b.report_date || ''))
       || Number(a.report_id || a.id || 0) - Number(b.report_id || b.id || 0));
   const plannedUrl = _safeHttpsUrl(plannedItem?.file_url);
   const seen = new Set([plannedUrl, ...taskReports.map((item) => _safeHttpsUrl(item.file_url))].filter(Boolean));
-  const otherFiles = (Array.isArray(report?.attachments) ? report.attachments : [])
+  const attachments = Array.isArray(report?.attachments) ? report.attachments : [];
+  const supportingFiles = attachments
+    .filter((item) => item.scope === 'activity')
     .filter((item) => {
       const url = _safeHttpsUrl(item.file_url);
-      return url && !seen.has(url) && !/\.(?:pdf|jpe?g|png|gif|webp|bmp|heic)(?:$|[?#])/i.test(String(item.file_name || item.file_url || ''));
+      return url && url !== plannedUrl && !seen.has(url);
+    })
+    .map((item) => ({ ...item, file_name: item.file_name || 'Supporting document' }));
+  const otherFiles = attachments
+    .filter((item) => {
+      const url = _safeHttpsUrl(item.file_url);
+      return item.scope !== 'activity' && url && !seen.has(url)
+        && !/\.(?:pdf|jpe?g|png|gif|webp|bmp|heic)(?:$|[?#])/i.test(String(item.file_name || item.file_url || ''));
     })
     .map((item) => ({ ...item, file_name: item.file_name || 'Attachment' }));
   return _peChooseActivityReportPackage({
-    plannedItem, taskReports, otherFiles, onPreview,
+    plannedItem, taskReports, supportingFiles, otherFiles, onPreview,
   });
 }
 
@@ -24645,12 +24686,20 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
   const latestReport = [...reports].sort((a, b) => String(b.report_date || '').localeCompare(String(a.report_date || '')))[0] || null;
   const isPdfFile = (file) => /\.pdf(?:$|[?#])/i.test(String(file?.file_name || file?.attachment_name || file?.file_url || ''))
     || /application\/pdf/i.test(String(file?.mime_type || ''));
-  const supportingPdf = !clientView && _safeHttpsUrl(activity.linked_file_url) && isPdfFile({
+  const activityPlanPdf = !clientView && activity.report_mode === 'pdf'
+    && _safeHttpsUrl(activity.linked_file_url) && isPdfFile({
     file_name: activity.linked_file_name, file_url: activity.linked_file_url,
   }) ? {
     file_name: activity.linked_file_name || 'Supporting document.pdf',
     file_url: activity.linked_file_url,
-  } : (!clientView ? attachments.find((file) => isPdfFile(file) && _safeHttpsUrl(file.file_url)) : null);
+  } : null;
+  const supportingFiles = !clientView ? [
+    ...(activity.report_mode !== 'pdf' && _safeHttpsUrl(activity.linked_file_url)
+      ? [{ file_name: activity.linked_file_name || 'Supporting document', file_url: activity.linked_file_url }]
+      : []),
+    ...attachments,
+  ].filter((file, index, list) => _safeHttpsUrl(file.file_url)
+    && list.findIndex((candidate) => _safeHttpsUrl(candidate.file_url) === _safeHttpsUrl(file.file_url)) === index) : [];
   const taskReportPdfs = !clientView ? [...reports]
     .filter((report) => isPdfFile({ file_name: report.attachment_name, file_url: report.attachment_url })
       && _safeHttpsUrl(report.attachment_url))
@@ -24682,6 +24731,18 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
   const previewFileButton = (file, label = 'Preview') => `<button type="button" class="rc-btn rc-btn--sm" data-ev-preview
     data-ev-url="${escapeHtml(_safeHttpsUrl(file.file_url))}" data-ev-name="${escapeHtml(file.file_name || 'Report.pdf')}"
     data-ev-mime="application/pdf">${label}</button>`;
+  const supportingFilesHtml = supportingFiles.length
+    ? supportingFiles.map((file) => {
+      const safeUrl = _safeHttpsUrl(file.file_url);
+      const name = escapeHtml(file.file_name || 'Supporting document');
+      const action = isPdfFile(file)
+        ? previewFileButton(file)
+        : `<button type="button" class="rc-btn rc-btn--sm" data-ev-download
+            data-ev-url="${escapeHtml(safeUrl)}" data-ev-name="${name}">Download</button>`;
+      return `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;border-top:1px solid #e2e8f0;">
+        <span style="font-size:12px;color:#334155;overflow-wrap:anywhere;">${name}</span>${action}</div>`;
+    }).join('')
+    : '';
   const reportFileRow = (title, subtitle, preview, extra = '') => `<div style="display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid #e2e8f0;flex-wrap:wrap;">
     <div style="flex:1;min-width:180px;"><strong style="font-size:12px;color:#1e293b;">${title}</strong>
       ${subtitle ? `<div style="margin-top:2px;font-size:11px;color:#64748b;">${subtitle}</div>` : ''}</div>
@@ -24691,13 +24752,16 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
     <div style="margin-top:7px;">
       ${reportFileRow('Activity progress report', 'Generated activity progress, chart and daily log.',
         '<button type="button" class="rc-btn rc-btn--sm" data-pe-summary-preview>Preview</button>')}
-      ${clientView || activity.report_mode === 'pdf' ? '' : reportFileRow('Activity plan report', 'Scope, dates, quantity, tasks and planned resources.',
-        '<button type="button" class="rc-btn rc-btn--sm" data-pe-plan-report>Preview</button>')}
-      ${supportingPdf
-        ? reportFileRow('Supporting document',
-          escapeHtml(supportingPdf.file_name || 'Supporting document.pdf'), previewFileButton(supportingPdf))
-        : reportFileRow('Supporting documents', 'No supporting documents attached.',
-          '<span style="font-size:11px;color:#64748b;">Unavailable</span>')}
+      ${clientView ? '' : activity.report_mode === 'pdf'
+        ? activityPlanPdf
+          ? reportFileRow('Activity plan document', escapeHtml(activityPlanPdf.file_name), previewFileButton(activityPlanPdf))
+          : reportFileRow('Activity plan document', 'No uploaded plan document found.',
+            '<span style="font-size:11px;color:#64748b;">Unavailable</span>')
+        : reportFileRow('Activity plan report', 'Scope, dates, quantity, tasks and planned resources.',
+          '<button type="button" class="rc-btn rc-btn--sm" data-pe-plan-report>Preview</button>')}
+      ${clientView ? '' : reportFileRow('Supporting documents',
+        supportingFiles.length ? `${supportingFiles.length} attached` : 'No supporting documents attached.',
+        '', supportingFilesHtml)}
       ${taskReportGroups.length
         ? taskReportGroups.map(({ task, taskIndex, reports: taskReports }) => `
           <div style="padding:9px 0;border-top:1px solid #e2e8f0;">
