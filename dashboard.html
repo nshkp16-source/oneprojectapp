@@ -30801,6 +30801,59 @@ async function _peSimplePdf(title, build, append, fileName, preview) {
     });
     y -= 4;
   };
+  const lineChart = (model) => {
+    if (!model) return text(_peL('Progress chart unavailable because the activity dates are missing.',
+      'Le graphique d’avancement est indisponible car les dates de l’activité manquent.'), 8);
+    need(150);
+    const left = 64, right = 545, top = y - 16, bottom = y - 106;
+    const x = (day) => left + (day - model.startDay) / (model.endDay - model.startDay) * (right - left);
+    const chartY = (value) => bottom + value / 100 * (top - bottom);
+    const grid = rgb(0.86, 0.89, 0.92);
+    const plan = rgb(0.58, 0.64, 0.70);
+    const actual = rgb(0.0, 0.50, 0.55);
+    for (const value of [0, 50, 100]) {
+      const lineY = chartY(value);
+      page.drawLine({ start: { x: left, y: lineY }, end: { x: right, y: lineY }, thickness: 0.5, color: grid });
+      page.drawText(`${value}%`, { x: 42, y: lineY - 2, size: 7, font, color: rgb(0.35, 0.4, 0.45) });
+    }
+    const diagonal = Math.hypot(right - left, top - bottom);
+    for (let distance = 0; distance < diagonal; distance += 7) {
+      const from = distance / diagonal, to = Math.min(1, (distance + 4) / diagonal);
+      page.drawLine({
+        start: { x: left + (right - left) * from, y: bottom + (top - bottom) * from },
+        end: { x: left + (right - left) * to, y: bottom + (top - bottom) * to },
+        thickness: 1, color: plan,
+      });
+    }
+    if (model.hasHistory && model.points.length > 1) {
+      for (let index = 1; index < model.points.length; index++) {
+        const previous = model.points[index - 1], current = model.points[index];
+        page.drawLine({
+          start: { x: x(previous.day), y: chartY(previous.value) },
+          end: { x: x(current.day), y: chartY(current.value) },
+          thickness: 1.8, color: actual,
+        });
+      }
+    }
+    const last = model.points[model.points.length - 1];
+    page.drawRectangle({ x: x(last.day) - 2.5, y: chartY(last.value) - 2.5, width: 5, height: 5, color: actual });
+    for (let index = 0; index < 6; index++) {
+      const day = model.startDay + (model.endDay - model.startDay) * index / 5;
+      const date = new Date(day);
+      const label = `${date.getUTCDate()} ${date.toLocaleString('en', { month: 'short', timeZone: 'UTC' })}`;
+      const width = font.widthOfTextAtSize(label, 7);
+      const labelX = index === 0 ? left : index === 5 ? right - width : x(day) - width / 2;
+      page.drawText(label, { x: labelX, y: bottom - 13, size: 7, font, color: rgb(0.35, 0.4, 0.45) });
+    }
+    const legendY = top + 8;
+    page.drawLine({ start: { x: 388, y: legendY }, end: { x: 406, y: legendY }, thickness: 1, color: plan });
+    page.drawText('Plan', { x: 410, y: legendY - 2, size: 7, font });
+    page.drawLine({ start: { x: 448, y: legendY }, end: { x: 466, y: legendY }, thickness: 1.8, color: actual });
+    page.drawText(model.label, { x: 470, y: legendY - 2, size: 7, font });
+    y = bottom - 24;
+    if (!model.hasHistory) text(_peL('No dated progress history available yet.',
+      'Aucun historique daté de l’avancement n’est disponible.'), 8);
+  };
   const chart = (rows) => {
     need(84);
     rows.forEach((row, index) => {
@@ -30815,7 +30868,7 @@ async function _peSimplePdf(title, build, append, fileName, preview) {
     y -= rows.length * 24 + 6;
   };
   add(); text(title, 16, bold);
-  await build({ head, text, table, image, chart });
+  await build({ head, text, table, image, chart, lineChart });
   if (append?.length) await _peAppendReportPdfs(doc, append);
   const url = URL.createObjectURL(new Blob([await doc.save()], { type: 'application/pdf' }));
   if (preview) return _openAttachmentPreviewModal(url, fileName, title, 'application/pdf');
@@ -30891,10 +30944,21 @@ window._peDownloadActivityReportPdf = async function (report, items = [], option
     ...(periodInstructions.length ? [`${periodInstructions.length} ${_peL('site instruction(s) or variation(s) were recorded.', 'instruction(s) ou modification(s) de chantier ont été enregistrées.')}`] : []),
   ].join(' ');
   const hasResourceRows = (types) => rows.some((row) => types.includes(String(row.type).toLowerCase()));
-  return _peSimplePdf(_pePdfLabel('progressTitle'), async ({ head, text, table, image, chart }) => {
+  return _peSimplePdf(_pePdfLabel('progressTitle'), async ({ head, text, table, image, chart, lineChart }) => {
     head(_pePdfLabel('identification'));
     table([[_pePdfLabel('activity'), _pePdfLabel('milestone'), _pePdfLabel('period'), _pePdfLabel('status')],
       [a.title, a.milestone?.title, `${x.from} ${_peL('to', 'au')} ${x.to}`, a.status]]);
+    head(_pePdfLabel('programme'));
+    text(`${_peL('As of', 'Au')} ${data.as_of_date}: ${_peL('planned', 'prévu')} ${p.planned_today_pct ?? '-'}%, ${_peL('claimed', 'déclaré')} ${p.claimed_pct ?? '-'}%, ${_peL('certified', 'certifié')} ${p.certified_pct ?? '-'}%, ${_peL('variance', 'écart')} ${p.variance_pct ?? '-'}%. ${a.start_date || '-'} ${_peL('to', 'au')} ${a.end_date || '-'}.`);
+    lineChart(_peActivityProgressChartModel(data));
+    chart([
+      { label: _peL('Planned', 'Prévu'), value: p.planned_today_pct },
+      { label: _peL('Claimed', 'Déclaré'), value: p.claimed_pct },
+      { label: _peL('Certified', 'Certifié'), value: p.certified_pct },
+    ]);
+    text(pace > 0 && left > 0
+      ? `${_peL('Estimate:', 'Estimation :')} ${Math.ceil(left / pace)} ${_peL('more working days at the current pace.', 'jours ouvrables supplémentaires au rythme actuel.')}`
+      : _pePdfLabel('noFinish'));
     head(_pePdfLabel('executive')); text(summary);
     if (periodLog.length) {
       head(_pePdfLabel('work'));
@@ -30917,16 +30981,6 @@ window._peDownloadActivityReportPdf = async function (report, items = [], option
         ...periodLog.map((entry) => [day(entry), entry.task_title, entry.work_done,
           counted ? num(entry.quantity) : '-', counted ? num(entry.running_total) : '-'])]);
     }
-    head(_pePdfLabel('programme'));
-    text(`${_peL('As of', 'Au')} ${data.as_of_date}: ${_peL('planned', 'prévu')} ${p.planned_today_pct ?? '-'}%, ${_peL('claimed', 'déclaré')} ${p.claimed_pct ?? '-'}%, ${_peL('certified', 'certifié')} ${p.certified_pct ?? '-'}%, ${_peL('variance', 'écart')} ${p.variance_pct ?? '-'}%. ${a.start_date || '-'} ${_peL('to', 'au')} ${a.end_date || '-'}.`);
-    chart([
-      { label: _peL('Planned', 'Prévu'), value: p.planned_today_pct },
-      { label: _peL('Claimed', 'Déclaré'), value: p.claimed_pct },
-      { label: _peL('Certified', 'Certifié'), value: p.certified_pct },
-    ]);
-    text(pace > 0 && left > 0
-      ? `${_peL('Estimate:', 'Estimation :')} ${Math.ceil(left / pace)} ${_peL('more working days at the current pace.', 'jours ouvrables supplémentaires au rythme actuel.')}`
-      : _pePdfLabel('noFinish'));
     if (counted && q.planned != null) {
       head(_pePdfLabel('quantities'));
       table([[_peL('Planned', 'Prévu'), _peL('Previous', 'Précédent'), _pePdfLabel('thisPeriod'),
