@@ -23538,6 +23538,19 @@ async function _peSystemTaskReportsInPeriod(report, period) {
   })));
 }
 
+function _peRecentActivityPhotos(photos, period, limit = 8) {
+  return (Array.isArray(photos) ? photos : [])
+    .map((photo, index) => ({ photo, index }))
+    .filter(({ photo }) => !photo.date
+      || (String(photo.date).slice(0, 10) >= period.from && String(photo.date).slice(0, 10) <= period.to))
+    .sort((a, b) => String(b.photo.date || '').localeCompare(String(a.photo.date || ''))
+      || String(b.photo.submitted_at || '').localeCompare(String(a.photo.submitted_at || ''))
+      || Number(b.photo.report_id || 0) - Number(a.photo.report_id || 0)
+      || a.index - b.index)
+    .slice(0, limit)
+    .map(({ photo }) => photo);
+}
+
 function _peLatestTaskReportItems(items) {
   const taskKey = (item) => item.task_id == null
     ? `report:${item.report_id ?? item.id ?? item.file_url}`
@@ -23694,6 +23707,13 @@ async function _peActivityReportPackage(report, onPreview, generatedTaskReports 
       return item.scope !== 'activity' && url && !seen.has(url);
     })
     .map((item) => ({ ...item, file_name: item.file_name || 'Attachment' }));
+  const otherFileUrls = new Set(otherFiles.map((item) => _safeHttpsUrl(item.file_url)));
+  for (const photo of Array.isArray(report?.photos) ? report.photos : []) {
+    const url = _safeHttpsUrl(photo?.file_url);
+    if (!url || seen.has(url) || otherFileUrls.has(url)) continue;
+    otherFiles.push({ ...photo, file_url: url, file_name: photo.file_name || 'Task photo' });
+    otherFileUrls.add(url);
+  }
   return _peChooseActivityReportPackage({
     plannedItem, taskReports, supportingFiles, otherFiles, onPreview,
   });
@@ -31083,11 +31103,14 @@ window._peDownloadActivityReportPdf = async function (report, items = [], option
     else text(data.next_period?.text || _peL('No next-period plan recorded.', 'Aucun plan pour la prochaine période.'));
 
     head(_pePdfLabel('photos'));
-    const photos = inPeriod(data.photos);
+    const periodPhotos = (data.photos || []).filter((entry) =>
+      !entry.date || (day(entry) >= x.from && day(entry) <= x.to));
+    const photos = _peRecentActivityPhotos(data.photos, x);
     if (!photos.length) text(none);
     for (const photo of photos.slice(0, 8))
       await image(photo.file_url, `${_peDay(photo.date)} ${photo.task_title || ''}`);
-    if (photos.length > 8) text(`${photos.length - 8} ${_peL('additional photos omitted.', 'photos supplémentaires non affichées.')}`);
+    if (periodPhotos.length > photos.length)
+      text(`${periodPhotos.length - photos.length} ${_peL('additional photos omitted.', 'photos supplémentaires non affichées.')}`);
 
     head(_pePdfLabel('signoff')); table(_peSignRows);
 
