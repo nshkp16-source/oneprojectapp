@@ -1389,6 +1389,18 @@
     .pe-table td:nth-child(6) { min-width: 180px; }
     .pe-table tbody tr:last-child td { border-bottom: 0; }
     .pe-table tbody tr:hover { background: #f8fafc; }
+    /* Activity Overview text: four styles only (figure, value, label, note) */
+    .pe-ov, .pe-ov-stack { display: grid; gap: 14px; }
+    .pe-ov-figure { font-size: 26px; font-weight: 700; line-height: 1.1; color: #0f172a; }
+    .pe-ov .pe-label { font-size: 12px; font-weight: 400; letter-spacing: 0; text-transform: none; color: #475569; }
+    .pe-ov .pe-ov-value { font-size: 14px; font-weight: 600; line-height: 1.5; color: #0f172a; overflow-wrap: anywhere; }
+    .pe-ov button.pe-crumb.pe-ov-value { color: #0369a1; }
+    .pe-ov-note { font-size: 12px; font-weight: 400; line-height: 1.5; color: #475569; overflow-wrap: anywhere; }
+    .pe-ov .pe-ov--soon { color: #92400e; font-weight: 600; }
+    .pe-ov .pe-ov--late { color: #b91c1c; font-weight: 600; }
+    .pe-ov-bar { position: relative; height: 8px; margin: 10px 0 6px; border-radius: 999px; background: #e2e8f0; overflow: hidden; }
+    .pe-ov-bar > span { position: absolute; left: 0; top: 0; height: 100%; }
+    .pe-ov-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 8px 0; border-top: 1px solid #e2e8f0; }
     .pe-fold > summary { display: flex; align-items: center; justify-content: space-between; cursor: pointer; list-style: none; min-height: 24px; }
     .pe-fold > summary::-webkit-details-marker { display: none; }
     .pe-fold-hint::before { content: 'Show'; font-size: 12px; font-weight: 600; color: #0f766e; }
@@ -24647,9 +24659,6 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
     : activity.status === 'completed' ? 100 : 0;
   const milestoneTitle = activity.baseline_milestone_title || activity.additional_milestone_title || activity.milestone_name;
   const dateText = _wcFmtDate;
-  const actual = clientView ? `${certified}% certified` : activity.activity_type === 'quantity' || activity.activity_type === 'count'
-    ? `${reports.reduce((sum, item) => sum + (Number(item.quantity_done) || 0), 0)} ${activity.unit || ''}`
-    : `${progress}%`;
   const tabButtons = tabs.map(([id, label, count, warn]) => `
     <button class="detail-tab" type="button"
       data-pe-tab="${id}" aria-selected="${id === activeTab ? 'true' : 'false'}">${escapeHtml(label)}${count ? ` <span class="detail-tab-count${warn ? ' pe-tab-count--warn' : ''}">${count}</span>` : ''}</button>`).join('');
@@ -24657,12 +24666,12 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
     ? card.planned_resources.filter((resource) => resource.task_id == null)
     : []);
   const plannedResourceHtml = plannedResources.length
-    ? plannedResources.map((resource) => `<div style="padding:7px 0;border-top:1px solid #e2e8f0;font-size:12px;color:#475569;">
-        <strong>${escapeHtml(resource.name || 'Resource')}</strong> · ${escapeHtml(resource.type || 'resource')}
-        ${resource.planned_quantity != null ? ` · ${escapeHtml(String(resource.planned_quantity))}${resource.unit ? ` ${escapeHtml(resource.unit)}` : ''}` : ''}
-        ${resource.planned_hours != null ? ` · ${escapeHtml(String(resource.planned_hours))} planned hours` : ''}
+    ? plannedResources.map((resource) => `<div class="pe-ov-row"><span class="pe-ov-value">${escapeHtml(resource.name || 'Resource')}</span>
+        <span class="pe-ov-note">${escapeHtml([resource.type || 'resource',
+          resource.planned_quantity != null ? `${resource.planned_quantity} ${resource.unit || ''}`.trim() : '',
+          resource.planned_hours != null ? `${resource.planned_hours} planned hours` : ''].filter(Boolean).join(', '))}</span>
       </div>`).join('')
-    : '<p style="font-size:12px;color:#64748b;margin:8px 0 0;">No planned resources added.</p>';
+    : '<p class="pe-ov-note">No planned resources added.</p>';
   const weightPct = Math.max(0, Number(activity.milestone_weight_pct) || 0);
   const isMilestoneDriving = Boolean(activity.drives_milestone);
   const certifiedContribution = activity.drives_milestone
@@ -24676,9 +24685,12 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
       : dateDiff > 0
         ? `${dateDiff} day${dateDiff === 1 ? '' : 's'} left`
         : `${Math.abs(dateDiff)} day${Math.abs(dateDiff) === 1 ? '' : 's'} overdue`;
-  const progressAmount = reports.reduce((sum, report) => sum + (Number(report.quantity_done) || 0), 0);
-  const quantityText = ['quantity', 'count'].includes(activity.activity_type)
-    ? `${progressAmount} of ${activity.planned_quantity == null ? '—' : Number(activity.planned_quantity)} ${escapeHtml(activity.unit || '')}`.trim()
+  // The consultant does not receive contractor reports, so use the server's approved total there.
+  const progressAmount = viewerSide === 'Consultant' && activity.side === 'Contractor'
+    ? Number(card.activity_summary?.approved_quantity) || 0
+    : reports.reduce((sum, report) => sum + (Number(report.quantity_done) || 0), 0);
+  const quantityText = !clientView && ['quantity', 'count'].includes(activity.activity_type)
+    ? `${progressAmount} of ${activity.planned_quantity == null ? 'an unset quantity' : Number(activity.planned_quantity)} ${activity.unit || ''}`.trim()
     : '';
   const latestReport = [...reports].sort((a, b) => String(b.report_date || '').localeCompare(String(a.report_date || '')))[0] || null;
   const isPdfFile = (file) => /\.pdf(?:$|[?#])/i.test(String(file?.file_name || file?.attachment_name || file?.file_url || ''))
@@ -24736,24 +24748,25 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
         ? previewFileButton(file)
         : `<button type="button" class="rc-btn rc-btn--sm" data-ev-download
             data-ev-url="${escapeHtml(safeUrl)}" data-ev-name="${name}">Download</button>`;
-      return `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;border-top:1px solid #e2e8f0;">
-        <span style="font-size:12px;color:#334155;overflow-wrap:anywhere;">${name}</span>${action}</div>`;
+      return `<div class="pe-ov-row">
+        <span class="pe-ov-note">${name}</span>${action}</div>`;
     }).join('')
     : '';
-  const reportFileRow = (title, subtitle, preview, extra = '') => `<div style="display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid #e2e8f0;flex-wrap:wrap;">
-    <div style="flex:1;min-width:180px;"><strong style="font-size:12px;color:#1e293b;">${title}</strong>
-      ${subtitle ? `<div style="margin-top:2px;font-size:11px;color:#64748b;">${subtitle}</div>` : ''}</div>
+  const reportFileRow = (title, subtitle, preview, extra = '') => `<div class="pe-ov-row">
+    <div style="flex:1;min-width:180px;"><div class="pe-ov-value">${title}</div>
+      ${subtitle ? `<div class="pe-ov-note">${subtitle}</div>` : ''}</div>
     ${preview}${extra}</div>`;
   const reportFilesOverview = `<section class="pe-panel" data-pe-report-files>
-    <div class="pe-label">Report files</div>
-    <div style="margin-top:7px;">
+    <details class="pe-fold">
+    <summary><span class="pe-ov-value">Files and reports</span><span class="pe-fold-hint" aria-hidden="true"></span></summary>
+    <div style="margin-top:8px;">
       ${reportFileRow('Activity progress report', 'Generated activity progress, chart and daily log.',
         '<button type="button" class="rc-btn rc-btn--sm" data-pe-summary-preview>Preview</button>')}
       ${clientView ? '' : activity.report_mode === 'pdf'
         ? activityPlanPdf
           ? reportFileRow('Activity plan report', `Uploaded plan: ${escapeHtml(activityPlanPdf.file_name)}`, previewFileButton(activityPlanPdf))
           : reportFileRow('Activity plan report', 'No uploaded plan document found.',
-            '<span style="font-size:11px;color:#64748b;">Unavailable</span>')
+            '<span class="pe-ov-note">Unavailable</span>')
         : reportFileRow('Activity plan report', 'Scope, dates, quantity, tasks and planned resources.',
           '<button type="button" class="rc-btn rc-btn--sm" data-pe-plan-report>Preview</button>')}
       ${clientView ? '' : reportFileRow('Supporting documents',
@@ -24762,7 +24775,7 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
       ${taskReportGroups.length
         ? taskReportGroups.map(({ task, taskIndex, reports: taskReports }) => `
           <div style="padding:9px 0;border-top:1px solid #e2e8f0;">
-            <strong style="display:block;font-size:12px;color:#1e293b;">Task ${taskIndex + 1}: ${escapeHtml(task.title || 'Task')}</strong>
+            <div class="pe-ov-value">Task ${taskIndex + 1}: ${escapeHtml(task.title || 'Task')}</div>
             ${taskReports.map((report) => {
               const custom = hasCustomPdf(task, report);
               const name = custom ? (report.attachment_name || 'Task report.pdf') : 'Task report (system form).pdf';
@@ -24773,17 +24786,18 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
               return `
               <div style="display:flex;align-items:center;gap:10px;padding:7px 0 0 12px;flex-wrap:wrap;">
                 <div style="flex:1;min-width:180px;">
-                  <div style="font-size:11px;color:#64748b;">${escapeHtml(reportDateTime(report))}</div>
-                  <div style="margin-top:2px;font-size:12px;color:#334155;overflow-wrap:anywhere;">${escapeHtml(name)}</div>
+                  <div class="pe-ov-note">${escapeHtml(reportDateTime(report))}</div>
+                  <div class="pe-ov-note">${escapeHtml(name)}</div>
                 </div>
                 ${buttons}
               </div>`;
             }).join('')}
           </div>`).join('')
         : reportFileRow('Task reports', 'No approved task reports yet.',
-          '<span style="font-size:11px;color:#64748b;">None</span>')}
+          '<span class="pe-ov-note">None</span>')}
     </div>
-    <div style="display:flex;justify-content:flex-end;padding-top:12px;border-top:1px solid #e2e8f0;">
+    </details>
+    <div style="display:flex;justify-content:flex-end;margin-top:12px;">
       <button type="button" class="rc-btn pe-report-download" data-pe-download-report>Download activity report</button>
     </div>
   </section>`;
@@ -24792,65 +24806,65 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
     .sort((a, b) => String(b.decided_at || '').localeCompare(String(a.decided_at || '')))[0] || null;
   const latestUpdate = clientView
     ? (latestCertificate
-      ? `${dateText(latestCertificate.decided_at)} — ${latestCertificate.certification_note || latestCertificate.decision_reason || 'Certificate issued'}`
-      : 'No certificate update yet')
+      ? `${dateText(latestCertificate.decided_at)}: ${latestCertificate.certification_note || latestCertificate.decision_reason || 'Certificate issued'}`
+      : '')
     : (latestReport
-      ? `${dateText(latestReport.report_date)} — ${latestReport.work_done || latestReport.notes || 'Approved work update'}`
-      : 'No approved update yet');
-  const openReworkCount = rework.filter(item => String(item.status || '').toLowerCase() !== 'closed').length;
-  const attentionText = clientView
-    ? (dateDiff != null && dateDiff < 0 ? 'Schedule requires attention' : 'No immediate action')
-    : pendingReviewCount
-      ? `${pendingReviewCount} verification request${pendingReviewCount === 1 ? '' : 's'} waiting`
-      : openReworkCount
-        ? `${openReworkCount} rework item${openReworkCount === 1 ? '' : 's'} open`
-        : 'No immediate action';
-  const planLine = plannedToday === progress
-    ? 'On plan'
-    : progress > plannedToday
-      ? `${Math.round((progress - plannedToday) * 10) / 10}% ahead of plan`
-      : `${Math.round((plannedToday - progress) * 10) / 10}% behind plan`;
+      ? `${dateText(latestReport.report_date)}: ${latestReport.work_done || latestReport.notes || 'Approved work update'}`
+      : '');
+  const openReworkCount = clientView ? 0 : rework.filter(item => String(item.status || '').toLowerCase() !== 'closed').length;
+  // Only activities that can be certified show a certified figure. The client only ever sees certified.
+  const certifiable = clientView || (isMilestoneDriving && activity.side === 'Contractor');
+  const state = _peDeriveStatus(activity);
+  const finished = state.tone === 'ok' || state.tone === 'closed';
+  const hasDates = Boolean(startDay && endDay);
+  const planText = !clientView && !finished && hasDates && endDay > startDay
+    ? `Planned by today: ${plannedToday}%` : '';
+  const progressNote = [quantityText, planText].filter(Boolean).join('. ');
+  const behind = Boolean(planText) && progress < plannedToday;
+  const dueText = finished ? state.label : dateDiff == null ? '' : dateStatus;
+  const dueTone = finished || dateDiff == null || dateDiff > 3 ? '' : dateDiff < 0 ? ' pe-ov--late' : ' pe-ov--soon';
+  const dayText = value => (value === '—' ? 'Not set' : dateText(value));
+  const figure = (value, label) => `<div><div class="pe-ov-figure">${value}%</div><div class="pe-label">${label}</div></div>`;
+  const field = (label, value) => `<div><div class="pe-label">${label}</div><div class="pe-ov-value">${value}</div></div>`;
   const overview = `
-    <section style="display:grid;gap:12px;">
-      <div class="pe-panel" style="display:grid;gap:14px;">
-        ${milestoneTitle ? `<div style="padding-bottom:10px;border-bottom:1px solid #e2e8f0;font-size:13px;color:#475569;">
-          <span>${isMilestoneDriving ? 'Counts toward' : 'Milestone'}</span>
-          <button type="button" class="pe-crumb" style="margin-left:4px;font-weight:700;" data-pe-action="open-milestone"
+    <section class="pe-ov">
+      <div class="pe-panel pe-ov-stack">
+        ${milestoneTitle ? `<div>
+          <div class="pe-label">Milestone</div>
+          <button type="button" class="pe-crumb pe-ov-value" data-pe-action="open-milestone"
             data-milestone-kind="${activity.baseline_milestone_id ? 'baseline' : 'additional'}"
             data-milestone-id="${escapeHtml(String(activity.baseline_milestone_id || activity.additional_milestone_id || ''))}"
             data-milestone-title="${escapeHtml(milestoneTitle)}">${escapeHtml(milestoneTitle)}</button>
-          ${isMilestoneDriving ? `<div style="margin-top:3px;font-size:12px;">${weightPct}% share · ${certifiedContribution}% certified</div>` : ''}
+          ${isMilestoneDriving && certifiable ? `<div class="pe-ov-note">Worth ${weightPct}% of this milestone, ${certifiedContribution}% earned</div>` : ''}
         </div>` : ''}
         <div>
-          <div style="display:flex;align-items:flex-end;gap:14px;flex-wrap:wrap;">
-            <div>
-              <div class="pe-label">Certified</div>
-              <strong style="display:block;margin-top:3px;font-size:28px;line-height:1;">${certified}%</strong>
-            </div>
-            ${clientView ? '' : `<div><div class="pe-label">Claimed</div><strong style="display:block;margin-top:5px;font-size:18px;">${progress}%</strong></div>`}
+          <div style="display:flex;gap:32px;flex-wrap:wrap;">
+            ${clientView ? '' : figure(progress, certifiable ? 'Claimed' : 'Progress')}
+            ${certifiable ? figure(certified, 'Certified') : ''}
           </div>
-          <div style="position:relative;height:10px;margin-top:12px;border-radius:999px;background:#e2e8f0;overflow:hidden;">
-            ${clientView ? '' : `<span style="display:block;width:${progress}%;height:100%;background:#94a3b8;"></span>`}
-            <span style="position:absolute;left:0;top:0;width:${certified}%;height:100%;background:#0f766e;"></span>
+          <div class="pe-ov-bar">
+            ${clientView ? '' : `<span style="width:${progress}%;background:${certifiable ? '#94a3b8' : '#0f766e'};"></span>`}
+            ${certifiable ? `<span style="width:${certified}%;background:#0f766e;"></span>` : ''}
           </div>
-          ${clientView ? '' : `<div style="margin-top:6px;font-size:12px;color:${planLine === 'On plan' ? '#475569' : '#b45309'};">${escapeHtml(planLine)}</div>`}
+          ${progressNote ? `<div class="pe-ov-note${behind ? ' pe-ov--soon' : ''}">${escapeHtml(progressNote)}</div>` : ''}
         </div>
         ${!milestoneTitle && !clientView && activity.side === 'Contractor'
-          ? `<div style="font-size:13px;color:#475569;">Not linked to a milestone
+          ? `<div class="pe-ov-note">Not linked to a milestone
               ${canEditActivity ? '<button type="button" class="rc-btn rc-btn--sm" data-wf-open-edit style="margin-left:8px;">Link to a milestone</button>' : ''}
             </div>`
           : ''}
-        ${quantityText ? `<div><div class="pe-label">Quantity</div><div style="margin-top:4px;font-size:13px;font-weight:600;">${escapeHtml(quantityText)}</div></div>` : ''}
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;">
-          <div><div class="pe-label">Dates</div><div style="margin-top:4px;font-size:13px;">${escapeHtml(dateText(start))} – ${escapeHtml(dateText(end))}</div><div style="margin-top:3px;font-size:12px;color:#b45309;">${escapeHtml(dateStatus)}</div></div>
-          ${attentionText !== 'No immediate action' ? `<div><div class="pe-label">Attention</div><div style="margin-top:4px;font-size:13px;">${escapeHtml(attentionText)}</div></div>` : ''}
+        <div>
+          <div class="pe-label">Dates</div>
+          <div class="pe-ov-value">${escapeHtml(dayText(start))} to ${escapeHtml(dayText(end))}</div>
+          ${dueText ? `<div class="pe-ov-note${dueTone}">${escapeHtml(dueText)}</div>` : ''}
         </div>
-        <div><div class="pe-label">Latest update</div><div style="margin-top:4px;font-size:13px;line-height:1.5;">${escapeHtml(latestUpdate)}</div></div>
-        ${activity.done_when ? `<div><div class="pe-label">Done when</div><div style="margin-top:4px;font-size:13px;">${escapeHtml(activity.done_when)}</div></div>` : ''}
+        ${openReworkCount ? field('Rework', `${openReworkCount} item${openReworkCount === 1 ? '' : 's'} open`) : ''}
+        ${latestUpdate ? field('Latest update', escapeHtml(latestUpdate)) : ''}
+        ${activity.done_when ? field('Done when', escapeHtml(activity.done_when)) : ''}
       </div>
       ${reportFilesOverview}
       ${plannedResources.length && !clientView ? `<details class="pe-panel pe-fold">
-        <summary><span class="pe-label">Planned resources</span><span class="pe-fold-hint" aria-hidden="true"></span></summary>
+        <summary><span class="pe-ov-value">Planned resources</span><span class="pe-fold-hint" aria-hidden="true"></span></summary>
         <div style="margin-top:8px;">${plannedResourceHtml}</div>
       </details>` : ''}
     </section>`;
