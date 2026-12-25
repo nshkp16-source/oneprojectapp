@@ -30743,7 +30743,10 @@ async function _peSimplePdf(title, build, append, fileName, preview) {
   const { PDFDocument, StandardFonts, rgb } = window.PDFLib;
   const doc = await PDFDocument.create();
   const font = await doc.embedFont(StandardFonts.Helvetica), bold = await doc.embedFont(StandardFonts.HelveticaBold);
-  const clean = (v) => String(v ?? '').replace(/[\u2013\u2014]/g, '-').replace(/[^\x20-\x7e\xa0-\xff]/g, ' ');
+  const italic = await doc.embedFont(StandardFonts.HelveticaBoldOblique);
+  // The built-in PDF font lacks a few typographic characters, so swap them for plain ones.
+  const clean = (v) => String(v ?? '').replace(/[\u2013\u2014]/g, '-').replace(/[\u2018\u2019]/g, "'")
+    .replace(/\u0153/g, 'oe').replace(/\u0152/g, 'OE').replace(/[^\x20-\x7e\xa0-\xff]/g, ' ');
   let page, y;
   const add = () => { page = doc.addPage([595.28, 841.89]); y = 800; };
   const need = (h) => { if (y - h < 45) add(); };
@@ -30798,20 +30801,29 @@ async function _peSimplePdf(title, build, append, fileName, preview) {
     }
   };
   let section = 0;
-  const head = (label) => { y -= 8; need(50); text(`${++section}. ${label}`, 11, bold); };
+  const head = (label, numbered = true) => { y -= 6; need(62); text(numbered ? `${++section}. ${label}` : label, 11, italic); y -= 3; };
   const table = (rows) => {
     if (rows.length < 2) return text(_pePdfLabel('noRecords'));
     const width = 511 / rows[0].length;
-    rows.forEach((row, index) => {
-      const f = index ? font : bold;
-      const cells = row.map((cell) => wrap(cell ?? '-', f, 8, width - 8));
-      const height = Math.max(...cells.map((cell) => cell.length)) * 10 + 6;
-      need(height);
+    const layout = (row, f) => {
+      const cells = row.map((cell) => wrap(cell === '' || cell == null ? '-' : cell, f, 8, width - 8));
+      return { cells, f, height: Math.max(...cells.map((cell) => cell.length)) * 10 + 5 };
+    };
+    const draw = ({ cells, f, height }, header) => {
       cells.forEach((lines, column) => {
-        page.drawRectangle({ x: 42 + column * width, y: y - height, width, height, borderColor: rgb(0.8, 0.82, 0.85), borderWidth: 0.4 });
-        lines.forEach((line, lineIndex) => page.drawText(line, { x: 46 + column * width, y: y - 11 - lineIndex * 10, size: 8, font: f }));
+        page.drawRectangle({ x: 42 + column * width, y: y - height, width, height, borderColor: rgb(0.8, 0.8, 0.8),
+          borderWidth: 0.5, ...(header ? { color: rgb(0.96, 0.96, 0.96) } : {}) });
+        lines.forEach((line, lineIndex) => page.drawText(line, { x: 46 + column * width, y: y - 10 - lineIndex * 10, size: 8, font: f }));
       });
       y -= height;
+    };
+    // The header row repeats when a table continues on the next page.
+    const header = layout(rows[0], font);
+    rows.slice(1).forEach((row, index) => {
+      const next = layout(row, font);
+      if (index === 0) { need(header.height + next.height); draw(header, true); }
+      else if (y - next.height < 45) { add(); draw(header, true); }
+      draw(next);
     });
     y -= 4;
   };
@@ -30822,13 +30834,13 @@ async function _peSimplePdf(title, build, append, fileName, preview) {
     const left = 64, right = 545, top = y - 16, bottom = y - 106;
     const x = (day) => left + (day - model.startDay) / (model.endDay - model.startDay) * (right - left);
     const chartY = (value) => bottom + value / 100 * (top - bottom);
-    const grid = rgb(0.86, 0.89, 0.92);
-    const plan = rgb(0.58, 0.64, 0.70);
-    const actual = rgb(0.0, 0.50, 0.55);
+    const grid = rgb(0.85, 0.85, 0.85);
+    const plan = rgb(0.45, 0.45, 0.45);
+    const actual = rgb(0, 0, 0);
     for (const value of [0, 50, 100]) {
       const lineY = chartY(value);
       page.drawLine({ start: { x: left, y: lineY }, end: { x: right, y: lineY }, thickness: 0.5, color: grid });
-      page.drawText(`${value}%`, { x: 42, y: lineY - 2, size: 7, font, color: rgb(0.35, 0.4, 0.45) });
+      page.drawText(`${value}%`, { x: 42, y: lineY - 2, size: 7, font });
     }
     const diagonal = Math.hypot(right - left, top - bottom);
     for (let distance = 0; distance < diagonal; distance += 7) {
@@ -30836,7 +30848,7 @@ async function _peSimplePdf(title, build, append, fileName, preview) {
       page.drawLine({
         start: { x: left + (right - left) * from, y: bottom + (top - bottom) * from },
         end: { x: left + (right - left) * to, y: bottom + (top - bottom) * to },
-        thickness: 1, color: plan,
+        thickness: 0.8, color: plan,
       });
     }
     if (model.hasHistory && model.points.length > 1) {
@@ -30851,38 +30863,26 @@ async function _peSimplePdf(title, build, append, fileName, preview) {
     }
     const last = model.points[model.points.length - 1];
     page.drawRectangle({ x: x(last.day) - 2.5, y: chartY(last.value) - 2.5, width: 5, height: 5, color: actual });
-    for (let index = 0; index < 6; index++) {
-      const day = model.startDay + (model.endDay - model.startDay) * index / 5;
+    const days = Math.round((model.endDay - model.startDay) / 86400000);
+    const ticks = Math.max(1, Math.min(4, days));
+    for (let index = 0; index <= ticks; index++) {
+      const day = model.startDay + Math.round(days * index / ticks) * 86400000;
       const date = new Date(day);
-      const label = `${date.getUTCDate()} ${date.toLocaleString('en', { month: 'short', timeZone: 'UTC' })}`;
-      const width = font.widthOfTextAtSize(label, 7);
-      const labelX = index === 0 ? left : index === 5 ? right - width : x(day) - width / 2;
-      page.drawText(label, { x: labelX, y: bottom - 13, size: 7, font, color: rgb(0.35, 0.4, 0.45) });
+      const label = `${date.getUTCDate()} ${date.toLocaleString(_peFrench() ? 'fr' : 'en', { month: 'short', timeZone: 'UTC' })}`;
+      const width = font.widthOfTextAtSize(clean(label), 7);
+      const labelX = index === 0 ? left : index === ticks ? right - width : x(day) - width / 2;
+      page.drawText(clean(label), { x: labelX, y: bottom - 12, size: 7, font });
     }
-    const legendY = top + 8;
-    page.drawLine({ start: { x: 388, y: legendY }, end: { x: 406, y: legendY }, thickness: 1, color: plan });
-    page.drawText('Plan', { x: 410, y: legendY - 2, size: 7, font });
-    page.drawLine({ start: { x: 448, y: legendY }, end: { x: 466, y: legendY }, thickness: 1.8, color: actual });
-    page.drawText(model.label, { x: 470, y: legendY - 2, size: 7, font });
-    y = bottom - 24;
-    if (!model.hasHistory) text(_peL('No dated progress history available yet.',
-      'Aucun historique daté de l’avancement n’est disponible.'), 8);
+    page.drawText(clean(`${_peL('dashed: plan', 'pointillé : prévu')}    ${_peL('solid: claimed', 'plein : déclaré')}`),
+      { x: 385, y: top + 6, size: 7, font });
+    y = bottom - 22;
   };
-  const chart = (rows) => {
-    need(84);
-    rows.forEach((row, index) => {
-      const top = y - index * 24;
-      const value = Math.max(0, Math.min(100, Number(row.value) || 0));
-      page.drawText(clean(row.label), { x: 42, y: top - 8, size: 8, font });
-      page.drawRectangle({ x: 155, y: top - 10, width: 310, height: 12, color: rgb(0.92, 0.94, 0.96) });
-      page.drawRectangle({ x: 155, y: top - 10, width: 3.1 * value, height: 12,
-        color: index === 0 ? rgb(0.35, 0.45, 0.58) : index === 1 ? rgb(0.05, 0.48, 0.45) : rgb(0.22, 0.55, 0.34) });
-      page.drawText(`${value}%`, { x: 474, y: top - 8, size: 8, font: bold });
-    });
-    y -= rows.length * 24 + 6;
-  };
-  add(); text(title, 16, bold);
-  await build({ head, text, table, image, chart, lineChart });
+  add(); text(title, 17, bold); y -= 4;
+  await build({ head, text, table, image, lineChart });
+  doc.getPages().forEach((sheet, index) => {
+    sheet.drawText('OneProjectApp', { x: 42, y: 24, size: 7, font });
+    sheet.drawText(String(index + 1), { x: 549, y: 24, size: 7, font });
+  });
   if (append?.length) await _peAppendReportPdfs(doc, append);
   const url = URL.createObjectURL(new Blob([await doc.save()], { type: 'application/pdf' }));
   if (preview) return _openAttachmentPreviewModal(url, fileName, title, 'application/pdf');
@@ -30897,6 +30897,21 @@ const _peSignRows = [
   [_peL('Approved by', 'Approuvé par'), ' ', ' ', ' '],
 ];
 const _peOriginalActivityPdf = window._peDownloadActivityReportPdf;
+const _peDay = (value, withYear = true) => {
+  const [year, month, date] = String(value || '').slice(0, 10).split('-').map(Number);
+  if (!year || !month || !date) return _peL('Not set', 'Non défini');
+  return new Date(year, month - 1, date).toLocaleDateString(_peFrench() ? 'fr-FR' : 'en-GB',
+    { day: 'numeric', month: 'short', ...(withYear ? { year: 'numeric' } : {}) });
+};
+const _peRound = (value) => Math.round(Number(value) * 100) / 100;
+const _peLocation = (activity, tasks) => activity.location
+  || [...new Set((tasks || []).map((task) => task.location).filter((value) => typeof value === 'string' && value))].join(', ');
+// A table of one row that only keeps the columns that have a value.
+const _peFilled = (labels, values) => {
+  const keep = values.map((value, index) => (value ? index : -1)).filter((index) => index >= 0);
+  return [keep.map((index) => labels[index]), keep.map((index) => values[index])];
+};
+
 window._peDownloadActivityReportPdf = async function (report, items = [], options = {}) {
   if (!window.PDFLib) throw new Error(_peL('The PDF library is unavailable. Reload the page and try again.',
     'La bibliothèque PDF est indisponible. Rechargez la page.'));
@@ -30907,185 +30922,174 @@ window._peDownloadActivityReportPdf = async function (report, items = [], option
   if (data?.viewer?.mode === 'client' || data?.viewer?.side === 'Client')
     return _peOriginalActivityPdf(data, items, options);
   const a = data.activity || {}, p = data.progress || {}, q = data.quantities || {}, unit = q.unit || a.unit || '';
-  const num = (value) => value == null ? '-' : `${Math.round(value * 100) / 100}${unit ? ` ${unit}` : ''}`;
+  const none = _peL('None recorded in this period.', 'Aucune donnée sur la période.');
+  const attached = _peL('Recorded in the appended task reports.', 'Voir les rapports de tâches joints.');
+  const custom = a.report_mode === 'pdf';
+  const num = (value) => value == null ? '-' : `${_peRound(value)}${unit ? ` ${unit}` : ''}`;
   const day = (entry) => String(entry.date || '').slice(0, 10);
-  const log = data.daily_log || [];
-  const inPeriod = (list) => (list || []).filter((entry) =>
-    !entry.date || (day(entry) >= x.from && day(entry) <= x.to));
-  const periodLog = inPeriod(log);
-  const periodDelays = inPeriod(data.delays);
-  const periodSafety = inPeriod(data.safety);
-  const periodDeliveries = inPeriod(data.deliveries);
-  const periodInstructions = inPeriod(data.instructions);
-  const periodNextPlans = periodLog.filter((entry) => entry.next_plan);
+  const inPeriod = (list) => (list || []).filter((entry) => !entry.date || (day(entry) >= x.from && day(entry) <= x.to));
+  const log = data.daily_log || [], periodLog = inPeriod(log);
+  const delays = inPeriod(data.delays), safety = inPeriod(data.safety), instructions = inPeriod(data.instructions);
   const sum = (list) => list.reduce((total, entry) => total + (Number(entry.quantity) || 0), 0);
   const split = (list) => {
     const before = sum(list.filter((entry) => day(entry) < x.from));
     const now = sum(list.filter((entry) => day(entry) >= x.from && day(entry) <= x.to));
-    return [num(before), num(now), num(before + now)];
+    return [before, now, before + now];
   };
   const counted = ['quantity', 'count'].includes(String(a.activity_type || '').toLowerCase());
-  const groups = new Map();
-  log.forEach((entry) => {
+  const byTask = (list) => list.reduce((groups, entry) => {
     const key = entry.task_title || _peL('Task', 'Tâche');
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(entry);
-  });
-  const ranked = [...groups].sort((left, right) => sum(right[1]) - sum(left[1]));
-  const work = ranked.slice(0, 15).map(([key, list]) => [key, ...split(list)]);
-  if (ranked.length > 15) work.push([`${_peL('Other work', 'Autres travaux')} (${ranked.length - 15})`, ...split(ranked.slice(15).flatMap((group) => group[1]))]);
-  const rows = data.resources?.rows || [];
-  const resources = (types) => [
-    [_pePdfLabel('resource'), _pePdfLabel('plannedCol'), _pePdfLabel('thisPeriod'),
-      _pePdfLabel('toDate'), _pePdfLabel('hoursThis'), _pePdfLabel('hoursDate')],
-    ...rows.filter((row) => types.includes(String(row.type).toLowerCase())).map((row) => [
-      row.name, `${row.planned_quantity ?? '-'} ${row.unit || ''}`,
-      `${row.period_used_quantity ?? '-'} ${row.unit || ''}`, `${row.used_quantity ?? '-'} ${row.unit || ''}`,
-      row.period_used_hours ?? '-', row.used_hours ?? '-',
-    ]),
-  ];
-  const pace = Number(p.achieved_pace), left = Number(q.remaining);
-  const checks = data.quality?.checklists || [], holds = data.quality?.hold_points || [];
-  const rework = data.quality?.rework || [];
-  const certificates = data.certificates || [];
+    return groups.set(key, [...(groups.get(key) || []), entry]);
+  }, new Map());
+
+  // Executive summary: the position against plan, then the biggest recorded problem.
+  const gap = p.claimed_pct == null || p.planned_today_pct == null ? null : _peRound(p.claimed_pct - p.planned_today_pct);
+  const position = gap == null ? '' : gap === 0 ? _peL('on plan', 'conforme au plan')
+    : `${Math.abs(gap)} ${gap > 0 ? _peL('points ahead', 'points d’avance') : _peL('points behind', 'points de retard')}`;
+  const worst = [...delays].sort((l, r) => (Number(r.days) || 0) - (Number(l.days) || 0))[0];
   const summary = [
-    `${_peL('As of', 'Au')} ${data.as_of_date}, ${_peL('claimed progress is', 'l’avancement déclaré est de')} ${p.claimed_pct ?? '-'}% ${_peL('against', 'contre')} ${p.planned_today_pct ?? '-'}% ${_peL('planned.', 'planifié.')}`,
-    `${periodLog.length} ${_peL('approved task reports were recorded in the selected period.', 'rapports de tâche approuvés ont été enregistrés sur la période.')}`,
-    ...(periodDelays.length ? [`${periodDelays.length} ${_peL('delay event(s) were recorded.', 'retard(s) ont été signalés.')}`] : []),
-    ...(periodSafety.filter((entry) => entry.kind === 'incident').length
-      ? [`${periodSafety.filter((entry) => entry.kind === 'incident').length} ${_peL('incident or near-miss report(s) were submitted, including reports not approved for progress.', 'rapport(s) d’incident ou de quasi-accident ont été soumis, y compris ceux non approuvés pour l’avancement.')}`] : []),
-    ...(periodDeliveries.length ? [`${periodDeliveries.length} ${_peL('material delivery record(s) were submitted.', 'livraison(s) de matériaux ont été enregistrées.')}`] : []),
-    ...(periodInstructions.length ? [`${periodInstructions.length} ${_peL('site instruction(s) or variation(s) were recorded.', 'instruction(s) ou modification(s) de chantier ont été enregistrées.')}`] : []),
-  ].join(' ');
-  const hasResourceRows = (types) => rows.some((row) => types.includes(String(row.type).toLowerCase()));
-  return _peSimplePdf(_pePdfLabel('progressTitle'), async ({ head, text, table, image, chart, lineChart }) => {
+    `${_peL('Claimed progress is', 'L’avancement déclaré est de')} ${p.claimed_pct ?? '-'}% ${_peL('against', 'contre')} ${p.planned_today_pct ?? '-'}% ${_peL('planned', 'prévus')}${position ? ` (${position})` : ''}.`,
+    worst ? `${_peL('Main problem:', 'Problème principal :')} ${worst.cause || worst.text || '-'} (${_peDay(worst.date, false)}).` : '',
+  ].filter(Boolean).join(' ');
+
+  // Forecast finish from the current daily pace.
+  const pace = Number(p.achieved_pace), left = Number(q.remaining);
+  let forecast = _pePdfLabel('noFinish');
+  if (Number(p.claimed_pct) >= 100) forecast = _peL('Work is reported complete.', 'Les travaux sont déclarés achevés.');
+  else if (counted && pace > 0 && left > 0) {
+    const [year, month, date] = String(data.as_of_date).slice(0, 10).split('-').map(Number);
+    const finish = new Date(year, month - 1, date + Math.ceil(left / pace));
+    const iso = `${finish.getFullYear()}-${finish.getMonth() + 1}-${finish.getDate()}`;
+    forecast = `${_peL('Forecast finish', 'Fin prévisionnelle')} ${_peDay(iso)} ${_peL('at', 'à')} ${_peRound(pace)} ${unit} ${_peL('per day', 'par jour')}.`;
+  }
+
+  const rows = data.resources?.rows || [];
+  const ofType = (types) => rows.filter((row) => types.includes(String(row.type).toLowerCase()));
+  const amount = (value, rowUnit) => value == null ? '-' : `${_peRound(value)}${rowUnit ? ` ${rowUnit}` : ''}`;
+  const delivered = (name) => (data.deliveries || [])
+    .filter((entry) => String(entry.material || '').trim().toLowerCase() === String(name || '').trim().toLowerCase());
+  const checks = data.quality?.checklists || [], holds = data.quality?.hold_points || [], rework = data.quality?.rework || [];
+  const nextPlans = periodLog.filter((entry) => entry.next_plan);
+  const contractor = a.contractor_name || data.contractor_name || data.project?.contractor_name || '';
+
+  return _peSimplePdf(_pePdfLabel('progressTitle'), async ({ head, text, table, image, lineChart }) => {
+    text(`${_pePdfLabel('activity')}: ${a.title || '-'}`, 8);
     head(_pePdfLabel('identification'));
-    table([[_pePdfLabel('activity'), _pePdfLabel('milestone'), _pePdfLabel('period'), _pePdfLabel('status')],
-      [a.title, a.milestone?.title, `${x.from} ${_peL('to', 'au')} ${x.to}`, a.status]]);
-    head(_pePdfLabel('programme'));
-    text(`${_peL('As of', 'Au')} ${data.as_of_date}: ${_peL('planned', 'prévu')} ${p.planned_today_pct ?? '-'}%, ${_peL('claimed', 'déclaré')} ${p.claimed_pct ?? '-'}%, ${_peL('certified', 'certifié')} ${p.certified_pct ?? '-'}%, ${_peL('variance', 'écart')} ${p.variance_pct ?? '-'}%. ${a.start_date || '-'} ${_peL('to', 'au')} ${a.end_date || '-'}.`);
-    lineChart(_peActivityProgressChartModel(data));
-    chart([
-      { label: _peL('Planned', 'Prévu'), value: p.planned_today_pct },
-      { label: _peL('Claimed', 'Déclaré'), value: p.claimed_pct },
-      { label: _peL('Certified', 'Certifié'), value: p.certified_pct },
-    ]);
-    text(pace > 0 && left > 0
-      ? `${_peL('Estimate:', 'Estimation :')} ${Math.ceil(left / pace)} ${_peL('more working days at the current pace.', 'jours ouvrables supplémentaires au rythme actuel.')}`
-      : _pePdfLabel('noFinish'));
+    table(_peFilled([_pePdfLabel('milestone'), _peL('Location', 'Lieu'), _pePdfLabel('period'), _peL('Contractor', 'Entrepreneur')],
+      [a.milestone?.title, _peLocation(a, data.tasks), `${_peDay(x.from)} ${_peL('to', 'au')} ${_peDay(x.to)}`, contractor]));
+
     head(_pePdfLabel('executive')); text(summary);
-    if (periodLog.length) {
-      head(_pePdfLabel('work'));
-      if (counted) table([[_peL('Work item', 'Élément de travail'), _peL('Previous', 'Précédent'),
-        _pePdfLabel('thisPeriod'), _pePdfLabel('toDate')], ...work]);
-      else {
-        const periodGroups = new Map();
-        periodLog.forEach((entry) => {
-          const title = entry.task_title || _peL('Task', 'Tâche');
-          if (!periodGroups.has(title)) periodGroups.set(title, []);
-          periodGroups.get(title).push(entry);
-        });
-        table([[_pePdfLabel('task'), _peL('Reports', 'Rapports'), _peL('Work completed', 'Travaux exécutés')],
-          ...[...periodGroups].map(([title, entries]) =>
-            [title, entries.length, entries.map((entry) => entry.work_done).filter(Boolean).join('; ')])]);
-      }
-      head(_peL('Daily log', 'Journal quotidien'));
-      table([[_pePdfLabel('date'), _pePdfLabel('task'), _peL('Work completed', 'Travaux exécutés'),
-        _pePdfLabel('quantities'), _pePdfLabel('toDate')],
-        ...periodLog.map((entry) => [day(entry), entry.task_title, entry.work_done,
-          counted ? num(entry.quantity) : '-', counted ? num(entry.running_total) : '-'])]);
-    }
+
+    head(_pePdfLabel('work'));
+    const groups = [...byTask(counted ? log : periodLog)];
+    if (!groups.length) text(none);
+    else if (counted) table([[_peL('Work item', 'Élément de travail'), _peL('Previous', 'Précédent'), _peL('This period', 'Cette période'), _peL('To date', 'À ce jour')],
+      ...groups.map(([title, entries]) => [title, ...split(entries).map(num)])]);
+    else table([[_pePdfLabel('task'), _peL('Reports', 'Rapports'), _peL('Work completed', 'Travaux exécutés')],
+      ...groups.map(([title, entries]) => [title, entries.length, entries.map((entry) => entry.work_done).filter(Boolean).join('; ')])]);
+
+    head(_pePdfLabel('programme'));
+    text(`${_peL('Planned finish', 'Fin prévue')} ${_peDay(a.end_date)}. ${forecast} ${_peL('Certified', 'Certifié')} ${p.certified_pct ?? 0}%.`);
+    lineChart(_peActivityProgressChartModel(data));
+
+    head(_pePdfLabel('quantities'));
     if (counted && q.planned != null) {
-      head(_pePdfLabel('quantities'));
-      table([[_peL('Planned', 'Prévu'), _peL('Previous', 'Précédent'), _pePdfLabel('thisPeriod'),
-        _pePdfLabel('toDate'), _peL('Remaining', 'Restant')], [num(q.planned), ...split(log),
-        num(Math.max(0, q.planned - sum(log)))]]);
-    }
-    if (hasResourceRows(['manpower', 'equipment'])) {
-      head(_pePdfLabel('resources')); table(resources(['manpower', 'equipment']));
-    }
-    if (hasResourceRows(['material'])) {
-      head(_pePdfLabel('materials')); table(resources(['material']));
-    }
-    if (periodDeliveries.length) {
-      head(_pePdfLabel('deliveries'));
-      table([[_pePdfLabel('date'), _peL('Material', 'Matériau'), _peL('Quantity received', 'Quantité reçue'), _pePdfLabel('task')],
-        ...periodDeliveries.map((entry) => [day(entry), entry.material, `${entry.quantity} ${entry.unit}`, entry.task_title])]);
-    }
-    if (checks.length || holds.length || rework.length) {
-      head(_pePdfLabel('quality'));
-      text(`${_peL('Checklist items done:', 'Éléments de liste de contrôle terminés :')} ${checks.reduce((total, item) => total + (Number(item.done) || 0), 0)} ${_peL('of', 'sur')} ${checks.reduce((total, item) => total + (Number(item.items) || 0), 0)}. ${_peL('Hold points not verified:', 'Points d’arrêt non vérifiés :')} ${holds.filter((item) => !item.verified_at).length}. ${_peL('Rework items:', 'Éléments de reprise :')} ${rework.length}.`);
-    }
-    if (periodSafety.length) {
-      head(_pePdfLabel('safety'));
-      table([[_pePdfLabel('date'), _pePdfLabel('task'), _peL('Type', 'Type'), _pePdfLabel('notes'), _pePdfLabel('status')],
-        ...periodSafety.map((entry) => [
-          day(entry), entry.task_title || '-',
-          entry.kind === 'incident' ? _peL('Accident / near miss', 'Accident / quasi-accident') : _peL('Safety note', 'Note de sécurité'),
-          entry.note || '-',
-          entry.status === 'pending' ? _peL('Pending review', 'En attente de vérification')
-            : entry.status === 'rejected' ? _peL('Rejected progress report', 'Rapport de progrès rejeté') : _peL('Approved', 'Approuvé'),
-        ])]);
-    }
-    if (periodDelays.length) {
-      head(_pePdfLabel('delays'));
-      table([[_pePdfLabel('date'), _peL('Cause', 'Cause'), _peL('Days', 'Jours'), _pePdfLabel('task'), _pePdfLabel('notes')],
-        ...periodDelays.map((entry) => [day(entry), entry.cause, entry.days, entry.task_title, entry.text])]);
-    }
-    if (periodInstructions.length) {
-      head(_pePdfLabel('instructions'));
-      table([[_pePdfLabel('date'), _pePdfLabel('task'), _peL('Instruction / variation', 'Instruction / modification'),
-        _peL('Issued by', 'Donnée par')],
-        ...periodInstructions.map((entry) => [day(entry), entry.task_title, entry.details, entry.issued_by || '-'])]);
-    }
-    if (periodNextPlans.length) {
-      head(_pePdfLabel('next'));
-      periodNextPlans.forEach((entry) => text(`${entry.task_title || ''}: ${entry.next_plan}`));
-    }
+      const [before, now, total] = split(log);
+      table([[_peL('BOQ item', 'Poste du devis'), _peL('Planned', 'Prévu'), _peL('Previous', 'Précédent'), _peL('This period', 'Cette période'), _peL('To date', 'À ce jour'), _peL('Remaining', 'Restant')],
+        [a.title, num(q.planned), num(before), num(now), num(total), num(Math.max(0, q.planned - total))]]);
+    } else text(_peL('This activity is not measured by quantity.', 'Cette activité n’est pas mesurée en quantité.'));
+
+    head(_pePdfLabel('resources'));
+    const people = ofType(['manpower', 'equipment']);
+    if (custom) text(attached);
+    else if (!people.length) text(none);
+    else table([[_pePdfLabel('resource'), _peL('Number', 'Nombre'), _peL('Hours', 'Heures')],
+      ...people.map((row) => [row.name, amount(row.used_quantity, row.unit), amount(row.used_hours)])]);
+
+    head(_pePdfLabel('materials'));
+    const materials = ofType(['material']);
+    if (custom) text(attached);
+    else if (!materials.length) text(none);
+    else table([[_peL('Material', 'Matériau'), _peL('Planned', 'Prévu'), _peL('Used to date', 'Utilisé à ce jour'), _peL('Balance on site', 'Stock sur chantier')],
+      ...materials.map((row) => {
+        const received = delivered(row.name);
+        return [row.name, amount(row.planned_quantity, row.unit), amount(row.used_quantity, row.unit),
+          received.length ? amount(sum(received) - (Number(row.used_quantity) || 0), row.unit) : '-'];
+      })]);
+
+    head(_pePdfLabel('quality'));
+    text(`${_peL('Checklists complete:', 'Listes de contrôle terminées :')} ${checks.filter((item) => Number(item.items) > 0 && Number(item.done) >= Number(item.items)).length} ${_peL('of', 'sur')} ${checks.length}. ${_peL('Hold points open:', 'Points d’arrêt ouverts :')} ${holds.filter((item) => !item.verified_at).length}. ${_peL('Rework items:', 'Éléments de reprise :')} ${rework.length}.`);
+
+    head(_pePdfLabel('safety'));
+    text([`${_peL('Accidents and near misses:', 'Accidents et quasi-accidents :')} ${safety.filter((entry) => entry.kind === 'incident').length}.`,
+      ...safety.filter((entry) => entry.note).map((entry) => `${_peDay(entry.date, false)}: ${entry.note}`)].join(' '));
+
+    head(_pePdfLabel('delays'));
+    if (!delays.length) text(none);
+    else table([[_peL('Cause', 'Cause'), _peL('Effect', 'Effet'), _peL('Recovery measure', 'Mesure de rattrapage')],
+      ...delays.map((entry) => [`${entry.cause || '-'}, ${_peDay(entry.date, false)}`,
+        entry.days ? `${entry.days} ${_peL('day(s) lost', 'jour(s) perdu(s)')}` : '',
+        entry.text])]);
+
+    head(_pePdfLabel('changes'));
+    if (!instructions.length) text(none);
+    else table([[_pePdfLabel('date'), _peL('Instruction / variation', 'Instruction / modification'), _peL('Issued by', 'Donnée par')],
+      ...instructions.map((entry) => [_peDay(entry.date, false), entry.details, entry.issued_by])]);
+
+    head(_pePdfLabel('next'));
+    if (nextPlans.length) nextPlans.forEach((entry) => text(`${entry.task_title || ''}: ${entry.next_plan}`));
+    else text(data.next_period?.text || _peL('No next-period plan recorded.', 'Aucun plan pour la prochaine période.'));
+
+    head(_pePdfLabel('photos'));
     const photos = inPeriod(data.photos);
-    if (photos.length) {
-      head(_pePdfLabel('photos'));
-      for (const photo of photos.slice(0, 8))
-        await image(photo.file_url, `${day(photo)} ${photo.task_title || ''} ${photo.file_name || ''}`);
-      if (photos.length > 8) text(`${photos.length - 8} ${_peL('additional photos omitted.', 'photos supplémentaires non affichées.')}`);
-    }
-    if (certificates.length) {
-      head(_pePdfLabel('certificates'));
-      table([[_pePdfLabel('certificate'), _pePdfLabel('date'), _pePdfLabel('status'), _pePdfLabel('claimed'),
-        _pePdfLabel('certified'), _pePdfLabel('notes')],
-        ...certificates.map((certificate) => [
-          certificate.certificate_no ?? certificate.verification_id, certificate.decided_at,
-          certificate.status, certificate.claimed_pct == null ? '-' : `${certificate.claimed_pct}%`,
-          certificate.certified_pct == null ? '-' : `${certificate.certified_pct}%`,
-          certificate.note || certificate.reason || '',
-        ])]);
-    }
+    if (!photos.length) text(none);
+    for (const photo of photos.slice(0, 8))
+      await image(photo.file_url, `${_peDay(photo.date)} ${photo.task_title || ''}`);
+    if (photos.length > 8) text(`${photos.length - 8} ${_peL('additional photos omitted.', 'photos supplémentaires non affichées.')}`);
+
     head(_pePdfLabel('signoff')); table(_peSignRows);
+
+    if (items.length) {
+      head(_peL('Appendix: attached documents', 'Annexe : documents joints'), false);
+      table([[_peL('Ref', 'Réf'), _pePdfLabel('date'), _peL('Document', 'Document'), _pePdfLabel('status')],
+        ...items.map((item, index) => [`A${index + 1}`, item.report_date ? _peDay(item.report_date, false) : '-',
+          item.task_title || item.title || item.file_name, item.report_date ? _peL('Approved', 'Approuvé') : _peL('Supporting', 'Justificatif')])]);
+    }
   }, items, `Activity_Progress_${x.to}.pdf`, options.preview);
 };
+
 window._peDownloadActivityPlanPdf = function (report) {
   const a = report.activity || {}, q = report.quantities || {}, unit = q.unit || a.unit || '';
+  const tasks = report.tasks || [];
+  const holds = (task) => (task.hold_points || []).join(', ');
   return _peSimplePdf(_pePdfLabel('planTitle'), async ({ head, text, table }) => {
+    text(`${_pePdfLabel('activity')}: ${a.title || '-'}`, 8);
     head(_pePdfLabel('identification'));
-    table([[_pePdfLabel('activity'), _pePdfLabel('milestone'), _peL('Share of milestone', 'Part du jalon')],
-      [a.title, a.milestone?.title, a.milestone_weight_pct == null ? '-' : `${a.milestone_weight_pct}%`]]);
-    head(_pePdfLabel('scope')); text(a.description);
-    head(_pePdfLabel('finished')); text(a.done_when);
-    head(_pePdfLabel('programme')); text(`${a.start_date || '-'} ${_peL('to', 'au')} ${a.end_date || '-'}`);
-    head(_pePdfLabel('planned')); text(q.planned == null ? '' : `${q.planned} ${unit}`);
+    const identity = _peFilled([_pePdfLabel('milestone'), _peL('Location', 'Lieu'), _peL('Share of milestone', 'Part du jalon')],
+      [a.milestone?.title, _peLocation(a, tasks), a.milestone_weight_pct == null ? '' : `${a.milestone_weight_pct}%`]);
+    if (identity[0].length) table(identity);
+    else text(_peL('Not linked to a milestone.', 'Non lié à un jalon.'));
+    head(_peL('Scope and completion', 'Portée et achèvement'));
+    text([a.description, a.done_when ? `${_peL('Finished when:', 'Terminé quand :')} ${a.done_when}` : ''].filter(Boolean).join(' '));
+    head(_peL('Programme', 'Programme'));
+    const span = Math.round((Date.parse(String(a.end_date).slice(0, 10)) - Date.parse(String(a.start_date).slice(0, 10))) / 86400000) + 1;
+    text(`${_pePdfLabel('start')} ${_peDay(a.start_date)}. ${_pePdfLabel('finish')} ${_peDay(a.end_date)}.${span > 0 ? ` ${_peL('Duration', 'Durée')} ${span} ${_peL('calendar days.', 'jours calendaires.')}` : ''}`);
+    head(_pePdfLabel('quantities'));
+    if (q.planned == null) text(_peL('This activity is not measured by quantity.', 'Cette activité n’est pas mesurée en quantité.'));
+    else table([[_peL('BOQ item', 'Poste du devis'), _peL('Unit', 'Unité'), _pePdfLabel('plannedCol')], [a.title, unit, q.planned]]);
     head(_pePdfLabel('breakdown'));
-    table([[_pePdfLabel('taskAndDates'), _pePdfLabel('workPackage'), _pePdfLabel('share'),
-      _pePdfLabel('planned'), _pePdfLabel('holdPoints')],
-      ...(report.tasks || []).map((task) => [
-        `${task.title} (${task.start_date || '-'} ${_peL('to', 'au')} ${task.end_date || '-'})`,
-        task.work_package || task.description || '-', `${task.weight_pct ?? '-'}%`,
-        task.target_quantity == null ? '-' : `${task.target_quantity} ${unit}`,
-        (task.hold_points || []).join(', ') || '-',
-      ])]);
+    table([[_peL('Task group', 'Groupe de tâches'), _pePdfLabel('share'), _pePdfLabel('start'), _pePdfLabel('finish'), _peL('Hold point', 'Point d’arrêt')],
+      ...tasks.map((task) => [task.title, `${task.weight_pct ?? '-'}%`, _peDay(task.start_date, false), _peDay(task.end_date, false),
+        holds(task) || _peL('None', 'Aucun')])]);
     head(_pePdfLabel('plannedResources'));
-    table([[_peL('Type', 'Type'), _pePdfLabel('resource'), _pePdfLabel('planned'), _peL('Hours', 'Heures')],
-      ...(report.resources?.rows || []).filter((row) => row.linked !== false).map((row) =>
-        [row.type, row.name, `${row.planned_quantity ?? '-'} ${row.unit || ''}`, row.planned_hours ?? '-'])]);
+    table([[_peL('Type', 'Type'), _peL('Name', 'Nom'), _peL('Quantity', 'Quantité')],
+      ...(report.resources?.rows || []).filter((row) => row.linked !== false).map((row) => [
+        String(row.type || '').replace(/^./, (c) => c.toUpperCase()), row.name,
+        row.planned_quantity != null ? `${row.planned_quantity} ${row.unit || ''}`.trim()
+          : row.planned_hours != null ? `${row.planned_hours} ${_peL('hours', 'heures')}` : '-'])]);
+    head(_peL('Quality and safety requirements', 'Exigences de qualité et de sécurité'));
+    const requirements = [...new Set([...tasks.map(holds), ...(report.quality?.checklists || []).map((item) => item.title)].filter(Boolean))];
+    text(requirements.join('. '));
     head(_pePdfLabel('signoff')); table(_peSignRows);
   }, [], 'Activity_Plan.pdf', true);
 };
