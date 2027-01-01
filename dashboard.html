@@ -22946,7 +22946,7 @@ async function _peDeleteActivityWithPreview(activityId, activity, lifecycleReque
   cancel.focus();
 }
 
-function _peAskActivityLetter(title, prompt, initialHtml = '') {
+function _peAskActivityLetter(title, prompt, initialHtml = '', options = {}) {
   const toolbar = `<div class="meeting-rich-toolbar" role="toolbar" aria-label="Letter formatting">
       <button type="button" data-pe-note-command="bold"><strong>B</strong></button>
       <button type="button" data-pe-note-command="italic"><em>I</em></button>
@@ -22957,9 +22957,14 @@ function _peAskActivityLetter(title, prompt, initialHtml = '') {
       <button type="button" data-pe-note-command="formatBlock" data-pe-note-value="blockquote">Quote</button>
       <button type="button" data-pe-note-command="removeFormat">Clear</button>
     </div>`;
+  const attachmentField = options.allowAttachments ? `
+    <label style="display:block;margin-top:12px;font-size:12px;color:#475569;">Supporting files (optional, up to 10)
+      <input type="file" data-pe-letter-attachments multiple style="display:block;margin-top:5px;">
+    </label>` : '';
   const body = `<p style="font-size:13px;color:#475569;">${escapeHtml(prompt)}</p>${toolbar}
     <div data-pe-activity-letter contenteditable="true" role="textbox" aria-multiline="true"
       class="meeting-rich-editor" style="min-height:180px;" data-placeholder="Write the note as a letter...">${safeMeetingRichHtml(initialHtml)}</div>
+    ${attachmentField}
     <p data-pe-activity-letter-error role="alert" style="min-height:18px;color:#b91c1c;font-size:12px;"></p>`;
   const foot = '<button type="button" class="dc-btn" data-pe-letter-cancel>Cancel</button><button type="button" class="dc-btn dc-btn--primary" data-pe-letter-save>Continue</button>';
   return new Promise((resolve) => {
@@ -22989,7 +22994,15 @@ function _peAskActivityLetter(title, prompt, initialHtml = '') {
           'Please write at least 10 characters describing the unfinished work.';
         return;
       }
-      finish(cleanHtml);
+      const attachments = [...(modal.body.querySelector('[data-pe-letter-attachments]')?.files || [])];
+      if (attachments.length > 10) {
+        modal.body.querySelector('[data-pe-activity-letter-error]').textContent =
+          'Choose no more than 10 supporting files.';
+        return;
+      }
+      finish(options.allowAttachments
+        ? { html: cleanHtml, attachments }
+        : cleanHtml);
     });
     editor.focus();
   });
@@ -25086,16 +25099,26 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
   const reviewTabKey = viewerSide === 'Consultant' ? 'verify-work' : 'certification';
   const lifecycleRequests = Array.isArray(card.lifecycle_requests) ? card.lifecycle_requests : [];
   const pendingLifecycle = lifecycleRequests.filter(item => item.status === 'pending');
+  const visibleLifecycleHistory = lifecycleRequests.filter(item =>
+    item.request_type === 'reopen' && item.status !== 'pending' && item.attachments?.length);
   const activeDeleteNotice = lifecycleRequests.find(item =>
     item.request_type === 'delete' && item.status === 'approved_notice');
+  const lifecycleAttachmentsHtml = (items) => (Array.isArray(items) ? items : []).map((file) => {
+    const name = escapeHtml(file.file_name || 'Supporting file');
+    const url = String(file.file_url || '');
+    return /^https:\/\//i.test(url)
+      ? `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" style="color:#0369a1;margin-right:10px;">${name}</a>`
+      : `<span style="color:#64748b;margin-right:10px;">${name}</span>`;
+  }).join('');
   const lifecycleControls = `
     ${card.can_request_reopen ? '<button type="button" class="rc-btn" data-pe-request-reopen>Request reopening</button>' : ''}
     ${card.can_consultant_reopen ? '<button type="button" class="rc-btn" data-pe-direct-reopen>Reopen and add instructions</button>' : ''}
     ${card.can_request_deletion ? '<button type="button" class="rc-btn" data-pe-request-deletion>Request deletion</button>' : ''}
-    ${pendingLifecycle.map(item => `<div style="width:100%;margin-top:8px;padding:10px;border:1px solid #e2e8f0;border-radius:8px;background:#fff;">
-      <strong>${item.request_type === 'delete' ? 'Deletion request' : 'Reopening request'} pending consultant decision</strong>
+    ${[...pendingLifecycle, ...visibleLifecycleHistory].map(item => `<div style="width:100%;margin-top:8px;padding:10px;border:1px solid #e2e8f0;border-radius:8px;background:#fff;">
+      <strong>${item.request_type === 'delete' ? 'Deletion request' : 'Reopening request'}${item.status === 'pending' ? ' pending consultant decision' : ` · ${escapeHtml(String(item.status).replace(/_/g, ' '))}`}</strong>
       <div style="margin-top:4px;font-size:12px;color:#475569;">${escapeHtml(item.request_note || '')}</div>
-      ${viewerSide === 'Consultant' && isWCLeader(window.currentUserRole) ? `<div style="display:flex;gap:8px;margin-top:8px;">
+      ${lifecycleAttachmentsHtml(item.attachments) ? `<div style="margin-top:8px;font-size:12px;color:#475569;"><strong>Supporting files:</strong> ${lifecycleAttachmentsHtml(item.attachments)}</div>` : ''}
+      ${item.status === 'pending' && viewerSide === 'Consultant' && isWCLeader(window.currentUserRole) ? `<div style="display:flex;gap:8px;margin-top:8px;">
         <button type="button" class="rc-btn rc-btn--sm" data-pe-lifecycle-decision="approve" data-lifecycle-id="${escapeHtml(String(item.id))}" data-lifecycle-type="${escapeHtml(item.request_type)}">Approve</button>
         <button type="button" class="rc-btn rc-btn--sm" data-pe-lifecycle-decision="reject" data-lifecycle-id="${escapeHtml(String(item.id))}" data-lifecycle-type="${escapeHtml(item.request_type)}">Decline</button>
       </div>` : ''}
@@ -25521,13 +25544,27 @@ function _peWireActivityCard(recordId, card, cachedRecord, verificationData) {
     if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
     return result;
   };
+  const lifecyclePostForm = async (url, form) => {
+    const response = await _wcFetch(url, { method: 'POST', body: form });
+    if (!response) throw new Error('Your session could not be refreshed. Please sign in again.');
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
+    return result;
+  };
   container.querySelector('[data-pe-request-reopen]')?.addEventListener('click', async (event) => {
-    const note = await _peAskActivityLetter('Request activity reopening',
-      'Explain what work remains unfinished. The consultant will review this request.');
-    if (!note) return;
-    await lifecycleAction(event.currentTarget, async (projectId) => lifecyclePost(
-      `${API}/planning-execution/${encodeURIComponent(recordId)}/lifecycle-requests`,
-      { projectId, request_type: 'reopen', note: note.replace(/<[^>]*>/g, ' ').trim(), note_html: note }));
+    const request = await _peAskActivityLetter('Request activity reopening',
+      'Explain what work remains unfinished. Add supporting files if they help the consultant review your request.',
+      '', { allowAttachments: true });
+    if (!request) return;
+    await lifecycleAction(event.currentTarget, async (projectId) => {
+      const form = new FormData();
+      form.append('projectId', String(projectId));
+      form.append('request_type', 'reopen');
+      form.append('note', request.html.replace(/<[^>]*>/g, ' ').trim());
+      request.attachments.forEach((file) => form.append('attachments', file));
+      return lifecyclePostForm(
+        `${API}/planning-execution/${encodeURIComponent(recordId)}/lifecycle-requests`, form);
+    });
   });
   container.querySelector('[data-pe-direct-reopen]')?.addEventListener('click', async (event) => {
     const note = await _peAskActivityLetter('Reopen activity with instructions',
