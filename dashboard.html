@@ -23523,7 +23523,7 @@ async function _peAppendReportPdfs(pdfDoc, items) {
     if (!pages.length) throw new Error(`${item.file_name || 'A report PDF'} has no pages.`);
 
     // Cover page: what the next pages are, before the reader sees them.
-    const cover = pdfDoc.addPage([595.28, 841.89]);
+    const cover = pdfDoc.addPage();
     let y = 600;
     const draw = (value, size, face = font, color = ink, gap = 6) => {
       for (const part of wrap(value, face, size, 471)) {
@@ -23784,14 +23784,13 @@ async function _peActivityReportPackage(report, onPreview, generatedTaskReports 
   });
 }
 
-async function _peDownloadActivityReportPdf(report, packageItems = [], { preview = false } = {}) {
+async function _peDownloadActivityReportPdf(report, packageItems = [], { preview = false, coverPeriod = null } = {}) {
   if (!window.PDFLib) throw new Error('The PDF library is unavailable. Reload the page and try again.');
   const { PDFDocument, StandardFonts, rgb } = window.PDFLib;
   const activity = (report && report.activity) || {};
   const clientView = report?.viewer?.mode === 'client' || report?.viewer?.side === 'Client';
   const unit = report?.quantities?.unit || activity.unit || '';
   const pdfDoc = await PDFDocument.create();
-  const pageSize = [595.28, 841.89];
   const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const bold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
   const ink = rgb(0.12, 0.18, 0.24);
@@ -23801,7 +23800,7 @@ async function _peDownloadActivityReportPdf(report, packageItems = [], { preview
   const pages = [];
   let page, y;
   const addPage = () => {
-    page = pdfDoc.addPage(pageSize);
+    page = pdfDoc.addPage();
     pages.push(page);
     y = 795;
     page.drawText('ONEPROJECTAPP  |  ACTIVITY REPORT', { x: 42, y: 814, size: 8, font: bold, color: muted });
@@ -24045,9 +24044,23 @@ async function _peDownloadActivityReportPdf(report, packageItems = [], { preview
   for (const row of report?.certificates || [])
     write(`${row.certificate_no || 'Certificate'} · ${row.status || 'Issued'} · ${String(row.decided_at || '').slice(0, 10)}${row.note ? `: ${row.note}` : ''}${row.reason ? `; ${row.reason}` : ''}`, { indent: 8 });
 
+  const coverPage = await _peInsertActivityReportCover(pdfDoc, {
+    reportTitle: _peL('Activity progress report', 'Rapport d’avancement'),
+    activityTitle: activity.title,
+    projectName: report?.project?.name || report?.project_name,
+    milestoneTitle: activity.milestone?.title,
+    periodStart: coverPeriod?.from || report?.period?.from || activity.start_date,
+    periodEnd: coverPeriod?.to || report?.period?.to || report?.as_of_date,
+    asOfDate: report?.as_of_date,
+    contractor: activity.contractor_name || report?.contractor_name || report?.project?.contractor_name,
+  });
+  coverPage.drawLine({ start: { x: 42, y: 38 }, end: { x: 553, y: 38 }, thickness: 0.7, color: rgb(0.82, 0.86, 0.89) });
+  coverPage.drawText(`1 / ${pages.length + 1}`, { x: 500, y: 24, size: 8, font, color: muted });
+  coverPage.drawText(`Generated ${report?.generated_at ? String(report.generated_at).slice(0, 10) : new Date().toISOString().slice(0, 10)}`,
+    { x: 42, y: 24, size: 8, font, color: muted });
   pages.forEach((currentPage, index) => {
     currentPage.drawLine({ start: { x: 42, y: 38 }, end: { x: 553, y: 38 }, thickness: 0.7, color: rgb(0.82, 0.86, 0.89) });
-    currentPage.drawText(`${index + 1} / ${pages.length}`, { x: 500, y: 24, size: 8, font, color: muted });
+    currentPage.drawText(`${index + 2} / ${pages.length + 1}`, { x: 500, y: 24, size: 8, font, color: muted });
     currentPage.drawText(`Generated ${report?.generated_at ? String(report.generated_at).slice(0, 10) : new Date().toISOString().slice(0, 10)}`, { x: 42, y: 24, size: 8, font, color: muted });
   });
   await _peAppendReportPdfs(pdfDoc, packageItems);
@@ -31003,7 +31016,7 @@ async function _pePreparePeriodActivityReport(report, options = {}) {
   const periodReport = await _peFetchActivityReport(activityId, projectId, options.verificationId || null, period);
   return { report: periodReport, period, activityId, projectId, verificationId: options.verificationId || null };
 }
-async function _peSimplePdf(title, build, append, fileName, preview, bytesOnly = false) {
+async function _peSimplePdf(title, build, append, fileName, preview, bytesOnly = false, coverData = null) {
   const { PDFDocument, StandardFonts, rgb } = window.PDFLib;
   const doc = await PDFDocument.create();
   const font = await doc.embedFont(StandardFonts.Helvetica), bold = await doc.embedFont(StandardFonts.HelveticaBold);
@@ -31012,7 +31025,7 @@ async function _peSimplePdf(title, build, append, fileName, preview, bytesOnly =
   const clean = (v) => String(v ?? '').replace(/[\u2013\u2014]/g, '-').replace(/[\u2018\u2019]/g, "'")
     .replace(/\u0153/g, 'oe').replace(/\u0152/g, 'OE').replace(/[^\x20-\x7e\xa0-\xff]/g, ' ');
   let page, y;
-  const add = () => { page = doc.addPage([595.28, 841.89]); y = 800; };
+  const add = () => { page = doc.addPage(); y = 800; };
   const need = (h) => { if (y - h < 45) add(); };
   const wrap = (t, f, s, w) => {
     const out = []; let line = '';
@@ -31141,6 +31154,7 @@ async function _peSimplePdf(title, build, append, fileName, preview, bytesOnly =
       { x: 385, y: top + 6, size: 7, font });
     y = bottom - 22;
   };
+  if (coverData) await _peInsertActivityReportCover(doc, coverData);
   add(); text(title, 17, bold); y -= 4;
   await build({ head, text, table, image, lineChart });
   doc.getPages().forEach((sheet, index) => {
@@ -31177,6 +31191,66 @@ const _peFilled = (labels, values) => {
   return [keep.map((index) => labels[index]), keep.map((index) => values[index])];
 };
 
+async function _peInsertActivityReportCover(doc, details) {
+  const { StandardFonts, rgb } = window.PDFLib;
+  const page = doc.insertPage(0);
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const bold = await doc.embedFont(StandardFonts.HelveticaBold);
+  const ink = rgb(0.12, 0.18, 0.24);
+  const muted = rgb(0.35, 0.4, 0.45);
+  const teal = rgb(0.0, 0.42, 0.47);
+  const clean = (value) => String(value ?? '').normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '').replace(/[\u2013\u2014]/g, '-')
+    .replace(/[^\x20-\x7e]/g, ' ');
+  const wrap = (value, face, size, width) => {
+    const lines = [];
+    let line = '';
+    for (const word of clean(value).split(/\s+/)) {
+      const next = line ? `${line} ${word}` : word;
+      if (line && face.widthOfTextAtSize(next, size) > width) {
+        lines.push(line);
+        line = word;
+      } else line = next;
+    }
+    if (line) lines.push(line);
+    return lines;
+  };
+  let y = 735;
+  const draw = (value, size, face = font, color = ink, gap = 6) => {
+    for (const line of wrap(value, face, size, 465)) {
+      page.drawText(line, { x: 68, y, size, font: face, color });
+      y -= size + gap;
+    }
+  };
+  page.drawRectangle({ x: 42, y: 42, width: 7, height: 758, color: teal });
+  page.drawText('ONEPROJECTAPP', { x: 68, y, size: 9, font: bold, color: muted });
+  y -= 42;
+  draw(details.reportTitle, 14, bold, teal, 10);
+  y -= 8;
+  draw(details.activityTitle || _peL('Activity report', 'Rapport d’activite'), 28, bold, ink, 10);
+  y -= 20;
+  const fields = [
+    [_peL('Project', 'Projet'), details.projectName],
+    [_peL('Milestone', 'Jalon'), details.milestoneTitle],
+    [_peL('Reporting period', 'Periode du rapport'),
+      details.periodStart && details.periodEnd
+        ? `${_peDay(details.periodStart)} ${_peL('to', 'au')} ${_peDay(details.periodEnd)}`
+        : details.periodStart || details.periodEnd],
+    [_peL('As of', 'En date du'), details.asOfDate ? _peDay(details.asOfDate) : ''],
+    [_peL('Contractor', 'Entrepreneur'), details.contractor],
+  ].filter(([, value]) => value);
+  for (const [label, value] of fields) {
+    page.drawLine({ start: { x: 68, y: y + 15 }, end: { x: 535, y: y + 15 }, thickness: 0.5, color: rgb(0.82, 0.86, 0.89) });
+    draw(label, 9, font, muted, 4);
+    draw(value, 12, bold, ink, 5);
+    y -= 12;
+  }
+  page.drawText(_peL('Activity progress report', 'Rapport d’avancement'), {
+    x: 68, y: 42, size: 8, font, color: muted,
+  });
+  return page;
+}
+
 window._peDownloadActivityReportPdf = async function (report, items = [], options = {}) {
   if (!window.PDFLib) throw new Error(_peL('The PDF library is unavailable. Reload the page and try again.',
     'La bibliothèque PDF est indisponible. Rechargez la page.'));
@@ -31185,7 +31259,7 @@ window._peDownloadActivityReportPdf = async function (report, items = [], option
   const data = prepared.report;
   const x = prepared.period;
   if (data?.viewer?.mode === 'client' || data?.viewer?.side === 'Client')
-    return _peOriginalActivityPdf(data, items, options);
+    return _peOriginalActivityPdf(data, items, { ...options, coverPeriod: x });
   const a = data.activity || {}, p = data.progress || {}, q = data.quantities || {}, unit = q.unit || a.unit || '';
   const none = _peL('None recorded in this period.', 'Aucune donnée sur la période.');
   const attached = _peL('Recorded in the appended task reports.', 'Voir les rapports de tâches joints.');
@@ -31323,7 +31397,16 @@ window._peDownloadActivityReportPdf = async function (report, items = [], option
         ...items.map((item, index) => [`A${index + 1}`, item.report_date ? _peDay(item.report_date, false) : '-',
           item.task_title || item.title || item.file_name, item.report_date ? _peL('Approved', 'Approuvé') : _peL('Supporting', 'Justificatif')])]);
     }
-  }, items, `Activity_Progress_${x.to}.pdf`, options.preview);
+  }, items, `Activity_Progress_${x.to}.pdf`, options.preview, false, {
+    reportTitle: _pePdfLabel('progressTitle'),
+    activityTitle: a.title,
+    projectName: data.project?.name || data.project_name,
+    milestoneTitle: a.milestone?.title,
+    periodStart: x.from,
+    periodEnd: x.to,
+    asOfDate: data.as_of_date,
+    contractor,
+  });
 };
 
 window._peDownloadActivityPlanPdf = function (report) {
