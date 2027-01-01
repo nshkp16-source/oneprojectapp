@@ -6436,7 +6436,6 @@ Object.assign(OPA_FR, {
   "Extension saved. Project now ends": "Prolongation enregistrée. Le projet se termine désormais le",
   "Failed to save extension.": "Échec de l'enregistrement de la prolongation.", "Failed to delete extension.": "Échec de la suppression de la prolongation.",
   "✅ Milestone completed —": "✅ Jalon terminé —",
-  "Describe the activity breakdown required:": "Décrivez le détail d'activité demandé :",
   "Unable to request a breakdown:": "Impossible de demander un détail :", "Unable to withdraw the breakdown request:": "Impossible de retirer la demande de détail :",
   "Enter a temporary value from 0 to": "Saisissez une valeur temporaire de 0 à", "Reason for the temporary value:": "Motif de la valeur temporaire :",
   "Unable to set the temporary value:": "Impossible de définir la valeur temporaire :", "Unable to withdraw the temporary value:": "Impossible de retirer la valeur temporaire :",
@@ -11206,7 +11205,7 @@ function openActualProgressPage(savedSchedule) {
             <div><small>Shown progress</small><div style="font-size:20px;font-weight:700;">${ms.progress_pct}%</div></div>
             <div><small>Activity coverage</small><div style="font-size:20px;font-weight:700;">${Number(result.coverage_pct) || 0}%</div></div>
           </div>
-          ${result.breakdown_request ? `<p><strong>Breakdown requested:</strong> ${escapeHtml(result.breakdown_request.note || '')}</p>` : ''}
+          ${result.breakdown_request ? `<p style="white-space:pre-wrap;"><strong>Breakdown requested:</strong> ${escapeHtml(result.breakdown_request.note || '')}</p>` : ''}
           ${result.temporary_value ? `<p><strong>Temporary consultant value:</strong> ${Number(result.temporary_value.value)}% — ${escapeHtml(result.temporary_value.reason || '')}</p>` : ''}
           <div style="margin-top:8px;"><strong>Linked contractor activities</strong>${activities}</div>
           <div style="margin-top:10px;font-size:12px;color:${completion.ok ? '#047857' : 'var(--c-muted)'};">
@@ -11214,11 +11213,11 @@ function openActualProgressPage(savedSchedule) {
           </div>
           ${canManage ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
             ${result.breakdown_request
-              ? '<button type="button" data-p3-withdraw-breakdown>Withdraw breakdown request</button>'
-              : '<button type="button" data-p3-request-breakdown>Request activity breakdown</button>'}
+              ? '<button type="button" class="sc-btn sc-btn-warn" data-p3-withdraw-breakdown>Withdraw breakdown request</button>'
+              : '<button type="button" class="sc-btn sc-btn-primary" data-p3-request-breakdown>Request activity breakdown</button>'}
             ${result.temporary_value
-              ? '<button type="button" data-p3-withdraw-override>Withdraw temporary value</button>'
-              : '<button type="button" data-p3-set-override>Set temporary value</button>'}
+              ? '<button type="button" class="sc-btn sc-btn-ghost" data-p3-withdraw-override>Withdraw temporary value</button>'
+              : '<button type="button" class="sc-btn sc-btn-ghost" data-p3-set-override>Set temporary value</button>'}
           </div>` : ''}
         </div>`;
 
@@ -11231,7 +11230,12 @@ function openActualProgressPage(savedSchedule) {
         await loadActivityMilestoneDetail(ms, token, isExtMs);
       };
       panel.querySelector('[data-p3-request-breakdown]')?.addEventListener('click', async () => {
-        const note = (prompt('Describe the activity breakdown required:') || '').trim();
+        const note = await _peAskActivityLetter(
+          'Request activity breakdown',
+          'Write a formal note to the Contractor explaining which milestone work should be split into separate activities. Include any practical guidance that may help them prepare the breakdown.',
+          '',
+          { plainText: true, validationMessage: 'Describe the requested breakdown in at least 10 characters.' },
+        );
         if (!note) return;
         try { await send('breakdown-request', 'POST', { note }); }
         catch (error) { alert(`Unable to request a breakdown: ${error.message}`); }
@@ -22995,9 +22999,10 @@ function _peAskActivityLetter(title, prompt, initialHtml = '', options = {}) {
     modal.foot.querySelector('[data-pe-letter-cancel]')?.addEventListener('click', () => finish(null));
     modal.foot.querySelector('[data-pe-letter-save]')?.addEventListener('click', () => {
       const cleanHtml = safeMeetingRichHtml(editor.innerHTML);
-      if (editor.textContent.trim().length < 10) {
+      const plainText = (editor.innerText || editor.textContent || '').replace(/\u00a0/g, ' ').trim();
+      if (plainText.length < 10) {
         modal.body.querySelector('[data-pe-activity-letter-error]').textContent =
-          'Please write at least 10 characters describing the unfinished work.';
+          options.validationMessage || 'Please write at least 10 characters describing the unfinished work.';
         return;
       }
       const attachments = [...(modal.body.querySelector('[data-pe-letter-attachments]')?.files || [])];
@@ -23008,7 +23013,7 @@ function _peAskActivityLetter(title, prompt, initialHtml = '', options = {}) {
       }
       finish(options.allowAttachments
         ? { html: cleanHtml, attachments }
-        : cleanHtml);
+        : options.plainText ? plainText : cleanHtml);
     });
     editor.focus();
   });
@@ -30353,25 +30358,30 @@ async function createStampArtworkCanvas(draft, stampType = 'APPROVED', targetWid
     if (!detail || !kind || !id) return;
     try {
       const result = await responseData(await _wcFetch(`${API}/milestones/${kind}/${id}/progress-detail`));
-      const breakdown = result.breakdown_request
-        ? `<p>Breakdown request: ${esc(result.breakdown_request.note)}</p><button type="button" data-wf-withdraw-breakdown>Withdraw breakdown request</button>`
-        : '';
       const canManage = card.viewer_side === 'Consultant' && isWCLeader(window.currentUserRole);
+      const breakdown = result.breakdown_request
+        ? `<p style="white-space:pre-wrap;">Breakdown request: ${esc(result.breakdown_request.note)}</p>${canManage ? '<button type="button" class="rc-btn rc-btn--sm rc-btn--warn" data-wf-withdraw-breakdown>Withdraw breakdown request</button>' : ''}`
+        : '';
       detail.innerHTML = `
         <div>Shown progress: <strong>${pct(result.progress_pct)}%</strong></div>
         <div>Activity coverage: <strong>${pct(result.coverage_pct)}%</strong></div>
-        ${result.temporary_value ? `<p>Temporary consultant value: ${pct(result.temporary_value.value)}% — ${esc(result.temporary_value.reason)}</p><button type="button" data-wf-withdraw-override>Withdraw temporary value</button>` : ''}
+        ${result.temporary_value ? `<p>Temporary consultant value: ${pct(result.temporary_value.value)}% — ${esc(result.temporary_value.reason)}</p>${canManage ? '<button type="button" class="rc-btn rc-btn--sm" data-wf-withdraw-override>Withdraw temporary value</button>' : ''}` : ''}
         ${breakdown}
         ${result.activities.map((activity) => `<div style="border-top:1px solid #e5e7eb;padding-top:5px;margin-top:5px;">${esc(activity.title)} · ${Number(activity.weight_pct) || 0}% · ${pct(activity.certified_progress_pct ?? activity.progress_pct)}% certified</div>`).join('')}
         ${canManage ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
-          ${!result.breakdown_request ? '<button type="button" data-wf-breakdown>Request breakdown</button>' : ''}
-          ${!result.temporary_value ? '<button type="button" data-wf-override>Set temporary value</button>' : ''}
+          ${!result.breakdown_request ? '<button type="button" class="rc-btn rc-btn--sm" data-wf-breakdown>Request activity breakdown</button>' : ''}
+          ${!result.temporary_value ? '<button type="button" class="rc-btn rc-btn--sm" data-wf-override>Set temporary value</button>' : ''}
         </div>` : ''}`;
       detail.querySelector('[data-wf-breakdown]')?.addEventListener('click', async () => {
-        const note = (prompt('Describe the breakdown required:') || '').trim();
+        const note = await _peAskActivityLetter(
+          'Request activity breakdown',
+          'Write a formal note to the Contractor explaining which milestone work should be split into separate activities. Include any practical guidance that may help them prepare the breakdown.',
+          '',
+          { plainText: true, validationMessage: 'Describe the requested breakdown in at least 10 characters.' },
+        );
         if (!note) return;
-        await workflowAction(`/milestones/${kind}/${id}/breakdown-request`, 'POST', { note });
-        await loadMilestoneWorkflow(controls, card);
+        if (await workflowAction(`/milestones/${kind}/${id}/breakdown-request`, 'POST', { note }))
+          await loadMilestoneWorkflow(controls, card);
       });
       detail.querySelector('[data-wf-override]')?.addEventListener('click', async () => {
         const value = Number(prompt(`Enter a value from 0 to ${pct(result.derived_progress_pct)}%:`));
