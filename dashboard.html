@@ -25174,7 +25174,7 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
       ? `<a href="${escapeHtml(url)}" download="${name}" rel="noopener noreferrer" style="color:#0369a1;margin-right:10px;">${name}</a>`
       : `<span style="color:#64748b;margin-right:10px;">${name}</span>`;
   }).join('');
-  const lifecyclePanel = lifecycleRequestItems.map(item => `<article style="margin-bottom:10px;padding:12px;border:1px solid #e2e8f0;border-radius:8px;background:#fff;">
+  const lifecyclePanel = lifecycleRequestItems.map(item => `<article data-pe-lifecycle-request="${escapeHtml(String(item.id))}" style="margin-bottom:10px;padding:12px;border:1px solid #e2e8f0;border-radius:8px;background:#fff;">
       <strong>${item.request_type === 'delete' ? 'Deletion request' : 'Reopening request'}${item.status === 'pending' ? ' pending consultant decision' : ` · ${escapeHtml(String(item.status).replace(/_/g, ' '))}`}</strong>
       <div style="margin-top:5px;font-size:13px;color:#334155;white-space:pre-wrap;">${escapeHtml(item.request_note || '')}</div>
       ${lifecycleAttachmentsHtml(item.attachments) ? `<div style="margin-top:10px;font-size:12px;color:#475569;"><strong>Attachments:</strong> ${lifecycleAttachmentsHtml(item.attachments)}</div>` : ''}
@@ -30757,9 +30757,12 @@ async function createStampArtworkCanvas(draft, stampType = 'APPROVED', targetWid
       const workflowTypes = new Set([
         'work_center_progress', 'work_center_task', 'activity_verification',
         'rework_item', 'milestone_breakdown_request', 'milestone_override',
-        'milestone_progress_request',
+        'milestone_progress_request', 'activity_lifecycle_request',
       ]);
-      if (!workflowTypes.has(String(target?.entityType || ''))) {
+      const legacyLifecycleRequest = target?.entityType === 'activity_lifecycle_requests'
+        && /\brequested (?:reopening|deletion) of certified activity\b/i.test(String(target.message || ''));
+      const workflowEntityType = legacyLifecycleRequest ? 'activity_lifecycle_request' : String(target?.entityType || '');
+      if (!workflowTypes.has(workflowEntityType)) {
         return originalOpenNotificationTarget(target);
       }
       try {
@@ -30767,12 +30770,34 @@ async function createStampArtworkCanvas(draft, stampType = 'APPROVED', targetWid
         if (!projectId) return false;
         const query = new URLSearchParams({
           projectId,
-          entityType: String(target.entityType),
+          entityType: workflowEntityType,
           entityId: String(target.entityId),
         });
         const result = await responseData(await _wcFetch(`${API}/notifications/target?${query}`));
         if (result.target.tab === 'work-center') {
           return await _openRecordNotification('workspace_work_center', String(result.target.recordId));
+        }
+        if (result.target.type === 'lifecycle-request') {
+          const activityId = String(result.target.recordId);
+          const detailSelector = `#pe-detail-inner-${CSS.escape(activityId)}`;
+          sessionStorage.setItem(`pe-activity-tab-${activityId}`, 'requests');
+          const inOwnList = wcSide(window.currentUserRole) === result.target.side;
+          let openedInList = false;
+          if (inOwnList) {
+            collapseGrayPart();
+            openedInList = await _openRecordNotification('planning_execution', activityId, 2500);
+          }
+          if (!openedInList) await _openActivityCardInPanel(activityId);
+          const tab = await _waitForElement(`${detailSelector} [data-pe-tab="requests"]`, openedInList ? 8000 : 1500);
+          if (!tab) {
+            if (document.querySelector(`${detailSelector} [data-pe-retry]`)) return true;
+            throw new Error('The activity request tab is not available.');
+          }
+          tab.click();
+          const request = await _waitForElement(
+            `${detailSelector} [data-pe-lifecycle-request="${CSS.escape(String(result.target.requestId))}"]`, 3000);
+          if (request) request.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          return true;
         }
         if (result.target.type === 'activity' && target.entityType === 'activity_verification') {
           return await window._openActivityVerificationNotification(target.entityId, result.target);
