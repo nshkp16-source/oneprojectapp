@@ -24824,6 +24824,8 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
   const visibleLifecycleHistory = lifecycleRequests.filter(item =>
     item.request_type === 'reopen' && item.status !== 'pending' && item.attachments?.length);
   const lifecycleRequestItems = [...pendingLifecycle, ...visibleLifecycleHistory];
+  const breakdownRequest = viewerSide === 'Client' ? null : card.breakdown_request || null;
+  const pendingRequestCount = pendingLifecycle.length + (breakdownRequest ? 1 : 0);
   const canCertify = Boolean(activity.drives_milestone && activity.side === 'Contractor' && viewerSide !== 'Client'
     && (viewerSide !== 'Consultant' || verifications.length > 0));
   const tabs = [
@@ -24832,7 +24834,7 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
     ...(clientView ? [] : [['work', 'Work', hideTasksTab ? 0 : tasks.length]]),
     ...(canCertify ? [[viewerSide === 'Consultant' ? 'verify-work' : 'certification',
       'Certification', pendingReviewCount, true]] : []),
-    ...(lifecycleRequestItems.length ? [['requests', 'Requests', pendingLifecycle.length, true]] : []),
+    ...(lifecycleRequestItems.length || breakdownRequest ? [['requests', 'Requests', pendingRequestCount, true]] : []),
   ];
   // Older saved tab keys (tasks, progress) now live inside the Work tab.
   const legacyTabKeys = {
@@ -24840,7 +24842,7 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
     certification: viewerSide === 'Consultant' ? 'verify-work' : 'certification',
   };
   const requestedTab = legacyTabKeys[selectedTab] || selectedTab;
-  const activeTab = pendingLifecycle.length ? 'requests'
+  const activeTab = pendingLifecycle.length || breakdownRequest ? 'requests'
     : tabs.some(([id]) => id === requestedTab) ? requestedTab : 'overview';
   const certified = Math.max(0, Math.min(100, Number(activity.certified_progress_pct) || 0));
   const progress = clientView ? certified : Math.max(0, Math.min(100, Number(activity.progress_pct) || 0));
@@ -25186,15 +25188,30 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
       ? `<a href="${escapeHtml(url)}" download="${name}" rel="noopener noreferrer" style="color:#0369a1;margin-right:10px;">${name}</a>`
       : `<span style="color:#64748b;margin-right:10px;">${name}</span>`;
   }).join('');
-  const lifecyclePanel = lifecycleRequestItems.map(item => `<article data-pe-lifecycle-request="${escapeHtml(String(item.id))}" style="margin-bottom:10px;padding:12px;border:1px solid #e2e8f0;border-radius:8px;background:#fff;">
-      <strong>${item.request_type === 'delete' ? 'Deletion request' : 'Reopening request'}${item.status === 'pending' ? ' pending consultant decision' : ` · ${escapeHtml(String(item.status).replace(/_/g, ' '))}`}</strong>
-      <div style="margin-top:5px;font-size:13px;color:#334155;white-space:pre-wrap;">${escapeHtml(item.request_note || '')}</div>
-      ${lifecycleAttachmentsHtml(item.attachments) ? `<div style="margin-top:10px;font-size:12px;color:#475569;"><strong>Attachments:</strong> ${lifecycleAttachmentsHtml(item.attachments)}</div>` : ''}
-      ${item.status === 'pending' && viewerSide === 'Consultant' && isWCLeader(window.currentUserRole) ? `<div style="display:flex;gap:8px;margin-top:10px;">
-        <button type="button" class="rc-btn rc-btn--sm" data-pe-lifecycle-decision="approve" data-lifecycle-id="${escapeHtml(String(item.id))}" data-lifecycle-type="${escapeHtml(item.request_type)}">Approve</button>
-        <button type="button" class="rc-btn rc-btn--sm" data-pe-lifecycle-decision="reject" data-lifecycle-id="${escapeHtml(String(item.id))}" data-lifecycle-type="${escapeHtml(item.request_type)}">Decline</button>
+  const lifecyclePanel = `${breakdownRequest ? `<details data-pe-breakdown-request="${escapeHtml(String(breakdownRequest.id))}" style="margin-bottom:10px;border:1px solid #e2e8f0;border-radius:8px;background:#fff;padding:0 12px;">
+      <summary style="cursor:pointer;padding:12px 0;font-size:13px;font-weight:700;color:#1e293b;">
+        Milestone activity breakdown request · ${escapeHtml(activity.baseline_milestone_title || activity.additional_milestone_title || activity.milestone_name || 'Linked milestone')}
+        <span style="font-size:11px;font-weight:500;color:#64748b;"> · Open</span>
+      </summary>
+      <div style="padding:0 0 12px;font-size:13px;color:#334155;white-space:pre-wrap;">${escapeHtml(breakdownRequest.note || '')}</div>
+      ${viewerSide === 'Consultant' && isWCLeader(window.currentUserRole) ? `<div style="padding-bottom:12px;">
+        <button type="button" class="rc-btn rc-btn--sm rc-btn--warn" data-pe-withdraw-breakdown="${escapeHtml(String(breakdownRequest.milestone_kind || (activity.baseline_milestone_id ? 'baseline' : 'additional')))}:${escapeHtml(String(activity.baseline_milestone_id || activity.additional_milestone_id))}">Withdraw request</button>
       </div>` : ''}
-    </article>`).join('');
+    </details>` : ''}
+    ${lifecycleRequestItems.map(item => `<details data-pe-lifecycle-request="${escapeHtml(String(item.id))}" style="margin-bottom:10px;border:1px solid #e2e8f0;border-radius:8px;background:#fff;padding:0 12px;">
+      <summary style="cursor:pointer;padding:12px 0;font-size:13px;font-weight:700;color:#1e293b;">
+        ${item.request_type === 'delete' ? 'Deletion request' : 'Reopening request'}
+        <span style="font-size:11px;font-weight:500;color:#64748b;"> · ${item.status === 'pending' ? 'Pending consultant decision' : escapeHtml(String(item.status).replace(/_/g, ' '))}</span>
+      </summary>
+      <div style="padding:0 0 12px;">
+        <div style="font-size:13px;color:#334155;white-space:pre-wrap;">${escapeHtml(item.request_note || '')}</div>
+        ${lifecycleAttachmentsHtml(item.attachments) ? `<div style="margin-top:10px;font-size:12px;color:#475569;"><strong>Attachments:</strong> ${lifecycleAttachmentsHtml(item.attachments)}</div>` : ''}
+        ${item.status === 'pending' && viewerSide === 'Consultant' && isWCLeader(window.currentUserRole) ? `<div style="display:flex;gap:8px;margin-top:10px;">
+          <button type="button" class="rc-btn rc-btn--sm" data-pe-lifecycle-decision="approve" data-lifecycle-id="${escapeHtml(String(item.id))}" data-lifecycle-type="${escapeHtml(item.request_type)}">Approve</button>
+          <button type="button" class="rc-btn rc-btn--sm" data-pe-lifecycle-decision="reject" data-lifecycle-id="${escapeHtml(String(item.id))}" data-lifecycle-type="${escapeHtml(item.request_type)}">Decline</button>
+        </div>` : ''}
+      </div>
+    </details>`).join('')}`;
   const lifecycleControls = `
     ${card.can_request_reopen ? '<button type="button" class="rc-btn" data-pe-request-reopen>Request reopening</button>' : ''}
     ${card.can_consultant_reopen ? '<button type="button" class="rc-btn" data-pe-direct-reopen>Reopen and add instructions</button>' : ''}
@@ -25685,6 +25702,22 @@ function _peWireActivityCard(recordId, card, cachedRecord, verificationData) {
       await lifecycleAction(target, async (projectId) => lifecyclePost(
         `${API}/planning-execution/${encodeURIComponent(recordId)}/lifecycle-requests/${encodeURIComponent(target.dataset.lifecycleId)}/decision`,
         { projectId, decision, decision_note: decisionNote.trim(), note_html: noteHtml }));
+    });
+  });
+  container.querySelectorAll('[data-pe-withdraw-breakdown]').forEach((button) => {
+    button.addEventListener('click', async (event) => {
+        const target = event.currentTarget;
+        const [kind, milestoneId] = String(target.dataset.peWithdrawBreakdown || '').split(':');
+        if (!kind || !milestoneId || !confirm('Withdraw this milestone activity breakdown request?')) return;
+        await lifecycleAction(target, async (projectId) => {
+          const response = await _wcFetch(
+            `${API}/milestones/${encodeURIComponent(kind)}/${encodeURIComponent(milestoneId)}/breakdown-request/withdraw`,
+            { method: 'PUT', body: JSON.stringify({ projectId }) });
+          if (!response) throw new Error('Your session could not be refreshed. Please sign in again.');
+          const result = await response.json().catch(() => ({}));
+          if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
+          return result;
+        });
     });
   });
   container.querySelectorAll('[data-pe-cancel-deletion]').forEach((button) => {
@@ -30804,7 +30837,7 @@ async function createStampArtworkCanvas(draft, stampType = 'APPROVED', targetWid
         if (result.target.tab === 'work-center') {
           return await _openRecordNotification('workspace_work_center', String(result.target.recordId));
         }
-        if (result.target.type === 'lifecycle-request') {
+        if (result.target.type === 'lifecycle-request' || result.target.type === 'breakdown-request') {
           const activityId = String(result.target.recordId);
           const detailSelector = `#pe-detail-inner-${CSS.escape(activityId)}`;
           sessionStorage.setItem(`pe-activity-tab-${activityId}`, 'requests');
@@ -30821,8 +30854,11 @@ async function createStampArtworkCanvas(draft, stampType = 'APPROVED', targetWid
             throw new Error('The activity request tab is not available.');
           }
           tab.click();
+          const requestSelector = result.target.type === 'breakdown-request'
+            ? `[data-pe-breakdown-request="${CSS.escape(String(result.target.requestId))}"]`
+            : `[data-pe-lifecycle-request="${CSS.escape(String(result.target.requestId))}"]`;
           const request = await _waitForElement(
-            `${detailSelector} [data-pe-lifecycle-request="${CSS.escape(String(result.target.requestId))}"]`, 3000);
+            `${detailSelector} ${requestSelector}`, 3000);
           if (request) request.scrollIntoView({ behavior: 'smooth', block: 'center' });
           return true;
         }
