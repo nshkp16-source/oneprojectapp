@@ -1356,6 +1356,7 @@
     .pe-pill--idle   { background: #f1f5f9; color: #475569; }
     .pe-pill--late   { background: #fee2e2; color: #b91c1c; }
     .pe-pill--closed { background: #f1f5f9; color: #64748b; }
+    .pe-pill--request { background: #fff7ed; color: #9a3412; }
     .pe-chevron { width: 8px; height: 8px; margin: 0 4px; border-right: 2px solid #475569; border-bottom: 2px solid #475569; transform: translateY(-2px) rotate(45deg); transition: transform .15s; }
     .pe-open .pe-chevron { transform: translateY(2px) rotate(-135deg); }
     .pe-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 1px; background: #e2e8f0; border-bottom: 1px solid #e2e8f0; }
@@ -11224,22 +11225,31 @@ function openActualProgressPage(savedSchedule) {
         </div>`;
 
       const send = async (action, method, body = {}) => {
+        const isFormData = body instanceof FormData;
         const res = await fetch(`${BACKEND}/api/milestones/${kind}/${encodeURIComponent(ms.id)}/${action}`, {
-          method, headers: _authHeaders(true), body: JSON.stringify({ projectId: AppState.projectId, ...body }),
+          method, headers: isFormData ? _authHeaders() : _authHeaders(true),
+          body: isFormData ? body : JSON.stringify({ projectId: AppState.projectId, ...body }),
         });
         const payload = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(payload.error || `HTTP ${res.status}`);
         await loadActivityMilestoneDetail(ms, token, isExtMs);
       };
       panel.querySelector('[data-p3-request-breakdown]')?.addEventListener('click', async () => {
-        const note = await _peAskActivityLetter(
+        const request = await _peAskActivityLetter(
           'Request activity breakdown',
           'Write a formal note to the Contractor explaining which milestone work should be split into separate activities. Include any practical guidance that may help them prepare the breakdown.',
           '',
-          { plainText: true, validationMessage: 'Describe the requested breakdown in at least 10 characters.' },
+          {
+            plainText: true, allowAttachments: true, maxCharacters: 5000,
+            validationMessage: 'Describe the requested breakdown in at least 10 characters.',
+          },
         );
-        if (!note) return;
-        try { await send('breakdown-request', 'POST', { note }); }
+        if (!request) return;
+        const form = new FormData();
+        form.append('projectId', String(AppState.projectId));
+        form.append('note', request.text);
+        request.attachments.forEach((file) => form.append('attachments', file));
+        try { await send('breakdown-request', 'POST', form); }
         catch (error) { alert(`Unable to request a breakdown: ${error.message}`); }
       });
       panel.querySelector('[data-p3-withdraw-breakdown]')?.addEventListener('click', async () => {
@@ -22749,6 +22759,7 @@ function _peRowModel(r, formatDate) {
       plural(Number(r.task_count) || 0, 'task'),
     ],
     line,
+    openRequestCount: Number(r.open_lifecycle_request_count) || 0,
   };
 }
 
@@ -22767,6 +22778,7 @@ function _peRowHtml(m) {
           ${m.line ? `<div class="pe-line pe-line--${m.line.tone}">${escapeHtml(m.line.text)}</div>` : ''}
         </div>
         <div class="pe-row-side">
+          ${m.openRequestCount ? `<span class="pe-pill pe-pill--request">${m.openRequestCount} open request${m.openRequestCount === 1 ? '' : 's'}</span>` : ''}
           <span id="pe-status-badge-${id}" class="pe-pill pe-pill--${m.tone}">${escapeHtml(m.statusLabel)}</span>
           <span class="pe-chevron chevron-${id}" aria-hidden="true"></span>
         </div>
@@ -22804,6 +22816,7 @@ function _renderPEList(records) {
     const milestoneStart = milestone.baseline_milestone_start || milestone.additional_milestone_start;
     const milestoneEnd = milestone.baseline_milestone_end || milestone.additional_milestone_end;
     const milestoneProgress = milestone.baseline_milestone_progress ?? milestone.additional_milestone_progress;
+    const breakdownRequested = items.some(item => item.has_open_breakdown_request);
     const header = mName !== 'Standalone activities' ? `
       <li data-pe-group style="list-style:none;padding:10px 2px 6px;margin:4px 0 8px;border-bottom:1px solid #e5e7eb;
         color:#475569;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:space-between;">
@@ -22811,7 +22824,8 @@ function _renderPEList(records) {
         <span style="font-size:11px;font-weight:400;color:#64748b;">
           ${milestoneStart || milestoneEnd ? `${escapeHtml(formatDate(milestoneStart))}
             – ${escapeHtml(formatDate(milestoneEnd))}` : ''}
-          ${milestoneProgress != null ? ` · ${Math.round(Number(milestoneProgress))}% milestone progress` : ''}</span>
+          ${milestoneProgress != null ? ` · ${Math.round(Number(milestoneProgress))}% milestone progress` : ''}
+          ${breakdownRequested ? ' · <strong style="color:#9a3412;">Activity breakdown requested</strong>' : ''}</span>
       </li>` : '';
 
     const cards = items.map(r => _peRowHtml(_peRowModel(r, formatDate))).join('');
@@ -23019,7 +23033,7 @@ function _peAskActivityLetter(title, prompt, initialHtml = '', options = {}) {
         return;
       }
       finish(options.allowAttachments
-        ? { html: cleanHtml, attachments }
+        ? options.plainText ? { text: plainText, attachments } : { html: cleanHtml, attachments }
         : options.plainText ? plainText : cleanHtml);
     });
     editor.focus();
@@ -24821,10 +24835,13 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
   const pendingReviewCount = verifications.filter(item => item.status === 'pending').length;
   const lifecycleRequests = Array.isArray(card.lifecycle_requests) ? card.lifecycle_requests : [];
   const pendingLifecycle = lifecycleRequests.filter(item => item.status === 'pending');
-  const visibleLifecycleHistory = lifecycleRequests.filter(item =>
-    item.request_type === 'reopen' && item.status !== 'pending' && item.attachments?.length);
-  const lifecycleRequestItems = [...pendingLifecycle, ...visibleLifecycleHistory];
-  const breakdownRequest = viewerSide === 'Client' ? null : card.breakdown_request || null;
+  const lifecycleRequestItems = lifecycleRequests;
+  const breakdownRequests = viewerSide === 'Client' ? []
+    : Array.isArray(card.breakdown_requests) ? card.breakdown_requests
+      : card.breakdown_request ? [card.breakdown_request] : [];
+  const breakdownRequest = breakdownRequests.find(item => item.status === 'open') || null;
+  const reopenHistory = (Array.isArray(card.change_history) ? card.change_history : [])
+    .filter(item => item.action === 'reopened');
   const pendingRequestCount = pendingLifecycle.length + (breakdownRequest ? 1 : 0);
   const canCertify = Boolean(activity.drives_milestone && activity.side === 'Contractor' && viewerSide !== 'Client'
     && (viewerSide !== 'Consultant' || verifications.length > 0));
@@ -24834,7 +24851,8 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
     ...(clientView ? [] : [['work', 'Work', hideTasksTab ? 0 : tasks.length]]),
     ...(canCertify ? [[viewerSide === 'Consultant' ? 'verify-work' : 'certification',
       'Certification', pendingReviewCount, true]] : []),
-    ...(lifecycleRequestItems.length || breakdownRequest ? [['requests', 'Requests', pendingRequestCount, true]] : []),
+    ...(lifecycleRequestItems.length || breakdownRequests.length || reopenHistory.length
+      ? [['requests', 'Requests', pendingRequestCount, true]] : []),
   ];
   // Older saved tab keys (tasks, progress) now live inside the Work tab.
   const legacyTabKeys = {
@@ -25188,29 +25206,38 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
       ? `<a href="${escapeHtml(url)}" download="${name}" rel="noopener noreferrer" style="color:#0369a1;margin-right:10px;">${name}</a>`
       : `<span style="color:#64748b;margin-right:10px;">${name}</span>`;
   }).join('');
-  const lifecyclePanel = `${breakdownRequest ? `<details data-pe-breakdown-request="${escapeHtml(String(breakdownRequest.id))}" style="margin-bottom:10px;border:1px solid #e2e8f0;border-radius:8px;background:#fff;padding:0 12px;">
+  const lifecyclePanel = `${breakdownRequests.map(item => `<details data-pe-breakdown-request="${escapeHtml(String(item.id))}" style="margin-bottom:10px;border:1px solid #e2e8f0;border-radius:8px;background:#fff;padding:0 12px;">
       <summary style="cursor:pointer;padding:12px 0;font-size:13px;font-weight:700;color:#1e293b;">
-        Milestone activity breakdown request · ${escapeHtml(activity.baseline_milestone_title || activity.additional_milestone_title || activity.milestone_name || 'Linked milestone')}
-        <span style="font-size:11px;font-weight:500;color:#64748b;"> · Open</span>
+        Milestone activity breakdown request · ${escapeHtml(item.milestone_title || activity.baseline_milestone_title || activity.additional_milestone_title || activity.milestone_name || 'Linked milestone')}
+        <span style="font-size:11px;font-weight:500;color:#64748b;"> · ${escapeHtml(String(item.status || 'open').replace(/_/g, ' '))}</span>
       </summary>
-      <div style="padding:0 0 12px;font-size:13px;color:#334155;white-space:pre-wrap;">${escapeHtml(breakdownRequest.note || '')}</div>
-      ${viewerSide === 'Consultant' && isWCLeader(window.currentUserRole) ? `<div style="padding-bottom:12px;">
-        <button type="button" class="rc-btn rc-btn--sm rc-btn--warn" data-pe-withdraw-breakdown="${escapeHtml(String(breakdownRequest.milestone_kind || (activity.baseline_milestone_id ? 'baseline' : 'additional')))}:${escapeHtml(String(activity.baseline_milestone_id || activity.additional_milestone_id))}">Withdraw request</button>
+      <div style="padding:0 0 12px;font-size:13px;color:#334155;white-space:pre-wrap;">${escapeHtml(item.note || '')}</div>
+      ${lifecycleAttachmentsHtml(item.attachments) ? `<div style="padding:0 0 12px;font-size:12px;color:#475569;"><strong>Attachments:</strong> ${lifecycleAttachmentsHtml(item.attachments)}</div>` : ''}
+      ${item.status === 'open' && viewerSide === 'Consultant' && isWCLeader(window.currentUserRole) ? `<div style="padding-bottom:12px;">
+        <button type="button" class="rc-btn rc-btn--sm rc-btn--warn" data-pe-withdraw-breakdown="${escapeHtml(String(item.milestone_kind || (activity.baseline_milestone_id ? 'baseline' : 'additional')))}:${escapeHtml(String(item.milestone_id || activity.baseline_milestone_id || activity.additional_milestone_id))}">Withdraw request</button>
       </div>` : ''}
-    </details>` : ''}
+    </details>`).join('')}
     ${lifecycleRequestItems.map(item => `<details data-pe-lifecycle-request="${escapeHtml(String(item.id))}" style="margin-bottom:10px;border:1px solid #e2e8f0;border-radius:8px;background:#fff;padding:0 12px;">
       <summary style="cursor:pointer;padding:12px 0;font-size:13px;font-weight:700;color:#1e293b;">
         ${item.request_type === 'delete' ? 'Deletion request' : 'Reopening request'}
-        <span style="font-size:11px;font-weight:500;color:#64748b;"> · ${item.status === 'pending' ? 'Pending consultant decision' : escapeHtml(String(item.status).replace(/_/g, ' '))}</span>
+        <span style="font-size:11px;font-weight:500;color:#64748b;"> · ${escapeHtml(String(item.status || '').replace(/_/g, ' '))}</span>
       </summary>
       <div style="padding:0 0 12px;">
         <div style="font-size:13px;color:#334155;white-space:pre-wrap;">${escapeHtml(item.request_note || '')}</div>
         ${lifecycleAttachmentsHtml(item.attachments) ? `<div style="margin-top:10px;font-size:12px;color:#475569;"><strong>Attachments:</strong> ${lifecycleAttachmentsHtml(item.attachments)}</div>` : ''}
+        ${item.decision_note ? `<div style="margin-top:10px;font-size:12px;color:#475569;white-space:pre-wrap;"><strong>Decision note:</strong> ${escapeHtml(item.decision_note)}</div>` : ''}
         ${item.status === 'pending' && viewerSide === 'Consultant' && isWCLeader(window.currentUserRole) ? `<div style="display:flex;gap:8px;margin-top:10px;">
           <button type="button" class="rc-btn rc-btn--sm" data-pe-lifecycle-decision="approve" data-lifecycle-id="${escapeHtml(String(item.id))}" data-lifecycle-type="${escapeHtml(item.request_type)}">Approve</button>
           <button type="button" class="rc-btn rc-btn--sm" data-pe-lifecycle-decision="reject" data-lifecycle-id="${escapeHtml(String(item.id))}" data-lifecycle-type="${escapeHtml(item.request_type)}">Decline</button>
         </div>` : ''}
       </div>
+    </details>`).join('')}
+    ${reopenHistory.map(item => `<details data-pe-reopen-history="${escapeHtml(String(item.id))}" style="margin-bottom:10px;border:1px solid #e2e8f0;border-radius:8px;background:#fff;padding:0 12px;">
+      <summary style="cursor:pointer;padding:12px 0;font-size:13px;font-weight:700;color:#1e293b;">
+        Activity reopened by ${escapeHtml(item.actor_role || 'Consultant')}
+        <span style="font-size:11px;font-weight:500;color:#64748b;"> · ${escapeHtml(String(item.created_at || '').slice(0, 16).replace('T', ' '))}</span>
+      </summary>
+      ${item.note_html ? `<div class="meeting-rich-display" style="padding:0 0 12px;">${safeMeetingRichHtml(item.note_html)}</div>` : ''}
     </details>`).join('')}`;
   const lifecycleControls = `
     ${card.can_request_reopen ? '<button type="button" class="rc-btn" data-pe-request-reopen>Request reopening</button>' : ''}
@@ -25238,7 +25265,8 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
       ? `<div class="pe-primary-bar">${primaryAction}${editAction}${lifecycleControls}</div>`
       : '';
   })();
-  const historyItems = Array.isArray(card.change_history) ? card.change_history : [];
+  const historyItems = (Array.isArray(card.change_history) ? card.change_history : [])
+    .filter(item => item.action !== 'reopened');
   const historyHtml = historyItems.length ? `<section style="margin-top:12px;padding:12px;border:1px solid #dbe3ec;border-radius:8px;background:#fff;">
     <strong style="font-size:13px;color:#334155;">Activity changes</strong>
     ${historyItems.slice(0, 5).map(item => `<article style="margin-top:8px;padding-top:8px;border-top:1px solid #e2e8f0;font-size:12px;color:#334155;">
@@ -30422,15 +30450,25 @@ async function createStampArtworkCanvas(draft, stampType = 'APPROVED', targetWid
           ${!result.temporary_value ? '<button type="button" class="rc-btn rc-btn--sm" data-wf-override>Set temporary value</button>' : ''}
         </div>` : ''}`;
       detail.querySelector('[data-wf-breakdown]')?.addEventListener('click', async () => {
-        const note = await _peAskActivityLetter(
+        const request = await _peAskActivityLetter(
           'Request activity breakdown',
           'Write a formal note to the Contractor explaining which milestone work should be split into separate activities. Include any practical guidance that may help them prepare the breakdown.',
           '',
-          { plainText: true, validationMessage: 'Describe the requested breakdown in at least 10 characters.' },
+          {
+            plainText: true, allowAttachments: true, maxCharacters: 5000,
+            validationMessage: 'Describe the requested breakdown in at least 10 characters.',
+          },
         );
-        if (!note) return;
-        if (await workflowAction(`/milestones/${kind}/${id}/breakdown-request`, 'POST', { note }))
+        if (!request) return;
+        const form = new FormData();
+        form.append('note', request.text);
+        request.attachments.forEach((file) => form.append('attachments', file));
+        try {
+          await responseData(await _wcFetch(`${API}/milestones/${kind}/${id}/breakdown-request`, {
+            method: 'POST', body: form,
+          }));
           await loadMilestoneWorkflow(controls, card);
+        } catch (error) { alert(`Unable to request a breakdown: ${error.message}`); }
       });
       detail.querySelector('[data-wf-override]')?.addEventListener('click', async () => {
         const value = Number(prompt(`Enter a value from 0 to ${pct(result.derived_progress_pct)}%:`));
