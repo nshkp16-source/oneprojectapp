@@ -24807,6 +24807,11 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
   const sideMismatch = Boolean(viewerSide && activity.side && viewerSide !== activity.side);
   const canEditActivity = Boolean(card.can_edit_activity) && !sideMismatch;
   const pendingReviewCount = verifications.filter(item => item.status === 'pending').length;
+  const lifecycleRequests = Array.isArray(card.lifecycle_requests) ? card.lifecycle_requests : [];
+  const pendingLifecycle = lifecycleRequests.filter(item => item.status === 'pending');
+  const visibleLifecycleHistory = lifecycleRequests.filter(item =>
+    item.request_type === 'reopen' && item.status !== 'pending' && item.attachments?.length);
+  const lifecycleRequestItems = [...pendingLifecycle, ...visibleLifecycleHistory];
   const canCertify = Boolean(activity.drives_milestone && activity.side === 'Contractor' && viewerSide !== 'Client'
     && (viewerSide !== 'Consultant' || verifications.length > 0));
   const tabs = [
@@ -24815,6 +24820,7 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
     ...(clientView ? [] : [['work', 'Work', hideTasksTab ? 0 : tasks.length]]),
     ...(canCertify ? [[viewerSide === 'Consultant' ? 'verify-work' : 'certification',
       'Certification', pendingReviewCount, true]] : []),
+    ...(lifecycleRequestItems.length ? [['requests', 'Requests', pendingLifecycle.length, true]] : []),
   ];
   // Older saved tab keys (tasks, progress) now live inside the Work tab.
   const legacyTabKeys = {
@@ -24822,7 +24828,8 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
     certification: viewerSide === 'Consultant' ? 'verify-work' : 'certification',
   };
   const requestedTab = legacyTabKeys[selectedTab] || selectedTab;
-  const activeTab = tabs.some(([id]) => id === requestedTab) ? requestedTab : 'overview';
+  const activeTab = pendingLifecycle.length ? 'requests'
+    : tabs.some(([id]) => id === requestedTab) ? requestedTab : 'overview';
   const certified = Math.max(0, Math.min(100, Number(activity.certified_progress_pct) || 0));
   const progress = clientView ? certified : Math.max(0, Math.min(100, Number(activity.progress_pct) || 0));
   const start = activity.start_date ? String(activity.start_date).slice(0, 10) : '—';
@@ -25158,32 +25165,28 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
     ${progressPanel}`;
   const pendingReviews = pendingReviewCount;
   const reviewTabKey = viewerSide === 'Consultant' ? 'verify-work' : 'certification';
-  const lifecycleRequests = Array.isArray(card.lifecycle_requests) ? card.lifecycle_requests : [];
-  const pendingLifecycle = lifecycleRequests.filter(item => item.status === 'pending');
-  const visibleLifecycleHistory = lifecycleRequests.filter(item =>
-    item.request_type === 'reopen' && item.status !== 'pending' && item.attachments?.length);
   const activeDeleteNotice = lifecycleRequests.find(item =>
     item.request_type === 'delete' && item.status === 'approved_notice');
   const lifecycleAttachmentsHtml = (items) => (Array.isArray(items) ? items : []).map((file) => {
     const name = escapeHtml(file.file_name || 'Supporting file');
     const url = String(file.file_url || '');
     return /^https:\/\//i.test(url)
-      ? `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" style="color:#0369a1;margin-right:10px;">${name}</a>`
+      ? `<a href="${escapeHtml(url)}" download="${name}" rel="noopener noreferrer" style="color:#0369a1;margin-right:10px;">${name}</a>`
       : `<span style="color:#64748b;margin-right:10px;">${name}</span>`;
   }).join('');
+  const lifecyclePanel = lifecycleRequestItems.map(item => `<article style="margin-bottom:10px;padding:12px;border:1px solid #e2e8f0;border-radius:8px;background:#fff;">
+      <strong>${item.request_type === 'delete' ? 'Deletion request' : 'Reopening request'}${item.status === 'pending' ? ' pending consultant decision' : ` · ${escapeHtml(String(item.status).replace(/_/g, ' '))}`}</strong>
+      <div style="margin-top:5px;font-size:13px;color:#334155;white-space:pre-wrap;">${escapeHtml(item.request_note || '')}</div>
+      ${lifecycleAttachmentsHtml(item.attachments) ? `<div style="margin-top:10px;font-size:12px;color:#475569;"><strong>Attachments:</strong> ${lifecycleAttachmentsHtml(item.attachments)}</div>` : ''}
+      ${item.status === 'pending' && viewerSide === 'Consultant' && isWCLeader(window.currentUserRole) ? `<div style="display:flex;gap:8px;margin-top:10px;">
+        <button type="button" class="rc-btn rc-btn--sm" data-pe-lifecycle-decision="approve" data-lifecycle-id="${escapeHtml(String(item.id))}" data-lifecycle-type="${escapeHtml(item.request_type)}">Approve</button>
+        <button type="button" class="rc-btn rc-btn--sm" data-pe-lifecycle-decision="reject" data-lifecycle-id="${escapeHtml(String(item.id))}" data-lifecycle-type="${escapeHtml(item.request_type)}">Decline</button>
+      </div>` : ''}
+    </article>`).join('');
   const lifecycleControls = `
     ${card.can_request_reopen ? '<button type="button" class="rc-btn" data-pe-request-reopen>Request reopening</button>' : ''}
     ${card.can_consultant_reopen ? '<button type="button" class="rc-btn" data-pe-direct-reopen>Reopen and add instructions</button>' : ''}
     ${card.can_request_deletion ? '<button type="button" class="rc-btn" data-pe-request-deletion>Request deletion</button>' : ''}
-    ${[...pendingLifecycle, ...visibleLifecycleHistory].map(item => `<div style="width:100%;margin-top:8px;padding:10px;border:1px solid #e2e8f0;border-radius:8px;background:#fff;">
-      <strong>${item.request_type === 'delete' ? 'Deletion request' : 'Reopening request'}${item.status === 'pending' ? ' pending consultant decision' : ` · ${escapeHtml(String(item.status).replace(/_/g, ' '))}`}</strong>
-      <div style="margin-top:4px;font-size:12px;color:#475569;">${escapeHtml(item.request_note || '')}</div>
-      ${lifecycleAttachmentsHtml(item.attachments) ? `<div style="margin-top:8px;font-size:12px;color:#475569;"><strong>Supporting files:</strong> ${lifecycleAttachmentsHtml(item.attachments)}</div>` : ''}
-      ${item.status === 'pending' && viewerSide === 'Consultant' && isWCLeader(window.currentUserRole) ? `<div style="display:flex;gap:8px;margin-top:8px;">
-        <button type="button" class="rc-btn rc-btn--sm" data-pe-lifecycle-decision="approve" data-lifecycle-id="${escapeHtml(String(item.id))}" data-lifecycle-type="${escapeHtml(item.request_type)}">Approve</button>
-        <button type="button" class="rc-btn rc-btn--sm" data-pe-lifecycle-decision="reject" data-lifecycle-id="${escapeHtml(String(item.id))}" data-lifecycle-type="${escapeHtml(item.request_type)}">Decline</button>
-      </div>` : ''}
-    </div>`).join('')}
     ${activeDeleteNotice ? `<div style="width:100%;margin-top:8px;padding:10px;border:1px solid #fcd34d;border-radius:8px;background:#fffbeb;color:#78350f;">
       Deletion approved. Notice period ends ${escapeHtml(new Date(activeDeleteNotice.scheduled_at).toLocaleString())}.
       ${card.can_cancel_deletion_notice ? `<button type="button" class="rc-btn rc-btn--sm" data-pe-cancel-deletion data-lifecycle-id="${escapeHtml(String(activeDeleteNotice.id))}" style="margin-left:8px;">Cancel deletion notice</button>` : ''}
@@ -25224,6 +25227,7 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
   const panes = {
     overview: `<div data-pe-overview-content>${overview + historyHtml + deleteRow}</div>`,
     work: workPane,
+    requests: lifecyclePanel,
     certification: verificationPanel,
     'verify-work': verificationPanel,
   };
