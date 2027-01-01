@@ -22834,7 +22834,7 @@ function _peHttpError(response, body, what) {
   return { peKind: 'server', message: detail || `${what} could not be loaded (server error ${response.status}). Try again in a moment.` };
 }
 
-async function _peDeleteActivityWithPreview(activityId, activity) {
+async function _peDeleteActivityWithPreview(activityId, activity, lifecycleRequestId = null) {
   const projectId = await ensureActiveProjectId();
   if (!projectId) throw new Error('Select a project before deleting this activity.');
   const previewResponse = await _wcFetch(
@@ -22923,7 +22923,10 @@ async function _peDeleteActivityWithPreview(activityId, activity) {
     try {
       const response = await _wcFetch(`${API}/planning-execution/${encodeURIComponent(activityId)}`, {
         method: 'DELETE',
-        body: JSON.stringify({ projectId, expectedWeights: preview.source_weights }),
+        body: JSON.stringify({
+          projectId, expectedWeights: preview.source_weights,
+          ...(lifecycleRequestId ? { lifecycleRequestId } : {}),
+        }),
       });
       if (!response) throw new Error('Your session could not be refreshed. Please sign in again.');
       const result = await response.json().catch(() => ({}));
@@ -22941,6 +22944,55 @@ async function _peDeleteActivityWithPreview(activityId, activity) {
     }
   });
   cancel.focus();
+}
+
+function _peAskActivityLetter(title, prompt, initialHtml = '') {
+  const toolbar = `<div class="meeting-rich-toolbar" role="toolbar" aria-label="Letter formatting">
+      <button type="button" data-pe-note-command="bold"><strong>B</strong></button>
+      <button type="button" data-pe-note-command="italic"><em>I</em></button>
+      <button type="button" data-pe-note-command="underline"><u>U</u></button>
+      <button type="button" data-pe-note-command="formatBlock" data-pe-note-value="h2">Heading</button>
+      <button type="button" data-pe-note-command="insertUnorderedList">• List</button>
+      <button type="button" data-pe-note-command="insertOrderedList">1. List</button>
+      <button type="button" data-pe-note-command="formatBlock" data-pe-note-value="blockquote">Quote</button>
+      <button type="button" data-pe-note-command="removeFormat">Clear</button>
+    </div>`;
+  const body = `<p style="font-size:13px;color:#475569;">${escapeHtml(prompt)}</p>${toolbar}
+    <div data-pe-activity-letter contenteditable="true" role="textbox" aria-multiline="true"
+      class="meeting-rich-editor" style="min-height:180px;" data-placeholder="Write the note as a letter...">${safeMeetingRichHtml(initialHtml)}</div>
+    <p data-pe-activity-letter-error role="alert" style="min-height:18px;color:#b91c1c;font-size:12px;"></p>`;
+  const foot = '<button type="button" class="dc-btn" data-pe-letter-cancel>Cancel</button><button type="button" class="dc-btn dc-btn--primary" data-pe-letter-save>Continue</button>';
+  return new Promise((resolve) => {
+    let settled = false;
+    const modal = _dcModal(title, body, {
+      wide: true, foot, onClose: () => { if (!settled) { settled = true; resolve(null); } },
+    });
+    const editor = modal.body.querySelector('[data-pe-activity-letter]');
+    modal.body.querySelectorAll('[data-pe-note-command]').forEach((button) => {
+      button.addEventListener('mousedown', (event) => event.preventDefault());
+      button.addEventListener('click', () => {
+        editor.focus();
+        document.execCommand(button.dataset.peNoteCommand, false, button.dataset.peNoteValue || null);
+      });
+    });
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      modal.close();
+      resolve(value);
+    };
+    modal.foot.querySelector('[data-pe-letter-cancel]')?.addEventListener('click', () => finish(null));
+    modal.foot.querySelector('[data-pe-letter-save]')?.addEventListener('click', () => {
+      const cleanHtml = safeMeetingRichHtml(editor.innerHTML);
+      if (editor.textContent.trim().length < 10) {
+        modal.body.querySelector('[data-pe-activity-letter-error]').textContent =
+          'Please write at least 10 characters describing the unfinished work.';
+        return;
+      }
+      finish(cleanHtml);
+    });
+    editor.focus();
+  });
 }
 
 async function _peLoadDetail(recordId, tabKey) {
@@ -25032,6 +25084,27 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
     ${progressPanel}`;
   const pendingReviews = pendingReviewCount;
   const reviewTabKey = viewerSide === 'Consultant' ? 'verify-work' : 'certification';
+  const lifecycleRequests = Array.isArray(card.lifecycle_requests) ? card.lifecycle_requests : [];
+  const pendingLifecycle = lifecycleRequests.filter(item => item.status === 'pending');
+  const activeDeleteNotice = lifecycleRequests.find(item =>
+    item.request_type === 'delete' && item.status === 'approved_notice');
+  const lifecycleControls = `
+    ${card.can_request_reopen ? '<button type="button" class="rc-btn" data-pe-request-reopen>Request reopening</button>' : ''}
+    ${card.can_consultant_reopen ? '<button type="button" class="rc-btn" data-pe-direct-reopen>Reopen and add instructions</button>' : ''}
+    ${card.can_request_deletion ? '<button type="button" class="rc-btn" data-pe-request-deletion>Request deletion</button>' : ''}
+    ${pendingLifecycle.map(item => `<div style="width:100%;margin-top:8px;padding:10px;border:1px solid #e2e8f0;border-radius:8px;background:#fff;">
+      <strong>${item.request_type === 'delete' ? 'Deletion request' : 'Reopening request'} pending consultant decision</strong>
+      <div style="margin-top:4px;font-size:12px;color:#475569;">${escapeHtml(item.request_note || '')}</div>
+      ${viewerSide === 'Consultant' && isWCLeader(window.currentUserRole) ? `<div style="display:flex;gap:8px;margin-top:8px;">
+        <button type="button" class="rc-btn rc-btn--sm" data-pe-lifecycle-decision="approve" data-lifecycle-id="${escapeHtml(String(item.id))}" data-lifecycle-type="${escapeHtml(item.request_type)}">Approve</button>
+        <button type="button" class="rc-btn rc-btn--sm" data-pe-lifecycle-decision="reject" data-lifecycle-id="${escapeHtml(String(item.id))}" data-lifecycle-type="${escapeHtml(item.request_type)}">Decline</button>
+      </div>` : ''}
+    </div>`).join('')}
+    ${activeDeleteNotice ? `<div style="width:100%;margin-top:8px;padding:10px;border:1px solid #fcd34d;border-radius:8px;background:#fffbeb;color:#78350f;">
+      Deletion approved. Notice period ends ${escapeHtml(new Date(activeDeleteNotice.scheduled_at).toLocaleString())}.
+      ${card.can_cancel_deletion_notice ? `<button type="button" class="rc-btn rc-btn--sm" data-pe-cancel-deletion data-lifecycle-id="${escapeHtml(String(activeDeleteNotice.id))}" style="margin-left:8px;">Cancel deletion notice</button>` : ''}
+      ${card.can_confirm_deletion ? `<button type="button" class="rc-btn rc-btn--sm" data-pe-confirm-deletion data-lifecycle-id="${escapeHtml(String(activeDeleteNotice.id))}" style="margin-left:8px;">Confirm deletion</button>` : ''}
+    </div>` : ''}`;
   const primaryBar = (() => {
     const alreadyReviewingRequests = viewerSide === 'Consultant' && activeTab === 'verify-work';
     const primaryAction = canCertify && pendingReviews && !alreadyReviewingRequests
@@ -25044,15 +25117,28 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
     const editAction = canEditActivity
       ? '<button type="button" class="rc-btn" data-wf-open-edit>Edit activity</button>'
       : '';
-    return primaryAction || editAction
-      ? `<div class="pe-primary-bar">${primaryAction}${editAction}</div>`
+    return primaryAction || editAction || card.can_request_reopen || card.can_consultant_reopen
+      || card.can_request_deletion || pendingLifecycle.length || activeDeleteNotice
+      ? `<div class="pe-primary-bar">${primaryAction}${editAction}${lifecycleControls}</div>`
       : '';
   })();
-  const deleteRow = (card.can_delete_activity && !sideMismatch && !card.report && !canEditActivity) ? `
+  const historyItems = Array.isArray(card.change_history) ? card.change_history : [];
+  const historyHtml = historyItems.length ? `<section style="margin-top:12px;padding:12px;border:1px solid #dbe3ec;border-radius:8px;background:#fff;">
+    <strong style="font-size:13px;color:#334155;">Activity changes</strong>
+    ${historyItems.slice(0, 5).map(item => `<article style="margin-top:8px;padding-top:8px;border-top:1px solid #e2e8f0;font-size:12px;color:#334155;">
+      <strong>${item.action === 'reopened' ? 'Reopened' : 'Edited'} by ${escapeHtml(item.actor_role || 'project member')}</strong>
+      <span style="color:#64748b;"> · ${escapeHtml(String(item.created_at || '').slice(0, 16).replace('T', ' '))}</span>
+      ${item.note_html ? `<div class="meeting-rich-display" style="margin-top:5px;">${safeMeetingRichHtml(item.note_html)}</div>` : ''}
+      ${item.action === 'edited' ? `<details style="margin-top:4px;"><summary style="cursor:pointer;">View changed fields</summary>
+        <pre style="white-space:pre-wrap;overflow-wrap:anywhere;">${escapeHtml(JSON.stringify({ before: item.before_state, after: item.after_state }, null, 2))}</pre></details>` : ''}
+    </article>`).join('')}
+  </section>` : '';
+  const deleteRow = (card.can_delete_activity && !sideMismatch && !card.report && !canEditActivity
+    && activity.status !== 'closed' && !card.can_request_deletion) ? `
     <div style="margin-top:14px;text-align:right;"><button type="button" data-pe-delete-activity
       style="min-height:44px;padding:8px 12px;border:1px solid #fecaca;border-radius:7px;background:#fff;color:#b91c1c;cursor:pointer;">Delete activity</button></div>` : '';
   const panes = {
-    overview: `<div data-pe-overview-content>${overview + deleteRow}</div>`,
+    overview: `<div data-pe-overview-content>${overview + historyHtml + deleteRow}</div>`,
     work: workPane,
     certification: verificationPanel,
     'verify-work': verificationPanel,
@@ -25412,6 +25498,86 @@ function _peWireActivityCard(recordId, card, cachedRecord, verificationData) {
     } catch (error) {
       _peShowActivityNotice(recordId, error.message || 'Could not load the activity delete preview.', true);
     }
+  });
+  const lifecycleAction = async (button, action) => {
+    button.disabled = true;
+    try {
+      const projectId = await ensureActiveProjectId();
+      if (!projectId) throw new Error('Select a project before changing this activity.');
+      await action(projectId);
+      sessionStorage.setItem(`pe-activity-tab-${recordId}`, selectedTab());
+      await _peLoadDetail(recordId, 'planning-execution');
+      delete recordsCache['planning-execution'];
+      _peShowActivityNotice(recordId, 'Activity lifecycle updated.');
+    } catch (error) {
+      button.disabled = false;
+      _peShowActivityNotice(recordId, error.message || 'Could not update the activity lifecycle.', true);
+    }
+  };
+  const lifecyclePost = async (url, body) => {
+    const response = await _wcFetch(url, { method: 'POST', body: JSON.stringify(body) });
+    if (!response) throw new Error('Your session could not be refreshed. Please sign in again.');
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
+    return result;
+  };
+  container.querySelector('[data-pe-request-reopen]')?.addEventListener('click', async (event) => {
+    const note = await _peAskActivityLetter('Request activity reopening',
+      'Explain what work remains unfinished. The consultant will review this request.');
+    if (!note) return;
+    await lifecycleAction(event.currentTarget, async (projectId) => lifecyclePost(
+      `${API}/planning-execution/${encodeURIComponent(recordId)}/lifecycle-requests`,
+      { projectId, request_type: 'reopen', note: note.replace(/<[^>]*>/g, ' ').trim(), note_html: note }));
+  });
+  container.querySelector('[data-pe-direct-reopen]')?.addEventListener('click', async (event) => {
+    const note = await _peAskActivityLetter('Reopen activity with instructions',
+      'Record the unfinished work and instructions for completing it.');
+    if (!note) return;
+    await lifecycleAction(event.currentTarget, async (projectId) => lifecyclePost(
+      `${API}/planning-execution/${encodeURIComponent(recordId)}/reopen`, { projectId, note_html: note }));
+  });
+  container.querySelector('[data-pe-request-deletion]')?.addEventListener('click', async (event) => {
+    const note = window.prompt('Why should this certified activity be deleted?');
+    if (!note?.trim()) return;
+    await lifecycleAction(event.currentTarget, async (projectId) => lifecyclePost(
+      `${API}/planning-execution/${encodeURIComponent(recordId)}/lifecycle-requests`,
+      { projectId, request_type: 'delete', note: note.trim() }));
+  });
+  container.querySelectorAll('[data-pe-lifecycle-decision]').forEach((button) => {
+    button.addEventListener('click', async (event) => {
+      const target = event.currentTarget;
+      const decision = target.dataset.peLifecycleDecision;
+      const type = target.dataset.lifecycleType;
+      let noteHtml = '';
+      if (decision === 'approve' && type === 'reopen') {
+        noteHtml = await _peAskActivityLetter('Approve reopening with instructions',
+          'Describe the unfinished work and instructions for the activity creator.');
+        if (!noteHtml) return;
+      }
+      const decisionNote = window.prompt(decision === 'approve' ? 'Optional decision note' : 'Reason for declining this request') || '';
+      await lifecycleAction(target, async (projectId) => lifecyclePost(
+        `${API}/planning-execution/${encodeURIComponent(recordId)}/lifecycle-requests/${encodeURIComponent(target.dataset.lifecycleId)}/decision`,
+        { projectId, decision, decision_note: decisionNote.trim(), note_html: noteHtml }));
+    });
+  });
+  container.querySelectorAll('[data-pe-cancel-deletion]').forEach((button) => {
+    button.addEventListener('click', async (event) => {
+      if (!window.confirm('Cancel the approved deletion notice?')) return;
+      const target = event.currentTarget;
+      await lifecycleAction(target, async (projectId) => lifecyclePost(
+        `${API}/planning-execution/${encodeURIComponent(recordId)}/lifecycle-requests/${encodeURIComponent(target.dataset.lifecycleId)}/cancel`,
+        { projectId }));
+    });
+  });
+  container.querySelectorAll('[data-pe-confirm-deletion]').forEach((button) => {
+    button.addEventListener('click', async (event) => {
+      const target = event.currentTarget;
+      try {
+        await _peDeleteActivityWithPreview(recordId, card.activity, target.dataset.lifecycleId);
+      } catch (error) {
+        _peShowActivityNotice(recordId, error.message || 'Could not load the activity delete preview.', true);
+      }
+    });
   });
   const selectedTab = () => container.querySelector('[data-pe-tab][aria-selected="true"]')?.getAttribute('data-pe-tab') || 'overview';
   container.querySelectorAll('[data-pe-tab]').forEach(button => button.addEventListener('click', () => {
