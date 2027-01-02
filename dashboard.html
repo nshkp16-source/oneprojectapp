@@ -3448,6 +3448,7 @@
     var on = isCompactLayout() && !!document.querySelector('#bottomContent .record-expanded');
     document.body.classList.toggle('card-focus', on);
     if (on) { var sc = document.querySelector('#bottomContent .bottom-scroll-area'); if (sc) sc.scrollTop = 0; }
+    window._peSyncTaskReturnLabels?.();
   }
   if (bottom) new MutationObserver(syncFocus).observe(bottom, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
   window.addEventListener('resize', syncFocus);
@@ -4503,6 +4504,7 @@ const OPA_FR = Object.assign(Object.create(null), {
   "Project action details.": "Détails de l'action sur le projet.",
   "📊 Summary": "📊 Résumé",
   "Back to list": "Retour à la liste",
+  "Back to:": "Retour à :",
   "Loading your project...": "Chargement de votre projet...",
   "You are not assigned to a project yet. When you are added to a project, it will appear here.": "Vous n'êtes pas encore affecté à un projet. Dès que vous serez ajouté à un projet, il apparaîtra ici.",
   "The server could not be reached.": "Le serveur est injoignable.",
@@ -7685,6 +7687,7 @@ function applyTranslations(selected) {
   localStorage.setItem(savedLanguageKey, selected);
   localStorage.setItem('appLanguage', selected);
   opaApplyLanguage(selected);   // translate everything else on screen
+  window._peSyncTaskReturnLabels?.();
 }
 
 function loadSavedLanguage() {
@@ -7826,6 +7829,7 @@ function _restoreDashboardView() {
 const sidebarItems = document.querySelectorAll('.nav-item[data-nav]');
 sidebarItems.forEach(item => {
   item.addEventListener('click', () => {
+    window._peClearTaskReturnTarget?.();
     sidebarItems.forEach(i => i.classList.remove('active'));
     item.classList.add('active');
     const key = item.getAttribute('data-nav');
@@ -12258,6 +12262,7 @@ function attachTabEvents() {
   fresh.addEventListener('click', (e) => {
     const tab = e.target.closest('li[data-tab]');
     if (!tab) return;
+    window._peClearTaskReturnTarget?.();
     fresh.querySelectorAll('li[data-tab]').forEach(t => t.classList.remove('active'));
     tab.classList.add('active');
     const tabKey = tab.getAttribute('data-tab');
@@ -12309,8 +12314,12 @@ function _wsToggleDetail(recordId, { detailPrefix, onOpen, focus = false } = {})
   if (!detail) return;
   const isOpen = detail.style.display !== 'none';
   const ownCard = detail.closest('.doc-item');
+  const returnScroll = !isOpen && window._peTaskReturnOpening
+    && String(window._peTaskReturnOpening.activityId) === String(recordId)
+    ? window._peTaskReturnOpening : null;
   // A focused card (shown alone, with a Back button) closes by going back to the list.
   if (isOpen && ownCard?.classList.contains('bottom-item-focused')) { restoreBottomList(); return; }
+  if (!isOpen) window._peClearTaskReturnTarget?.();
   if (!isOpen && focus && ownCard) focusBottomCard(ownCard);
   if (!isOpen && onOpen) onOpen(recordId);
   detail.style.display = isOpen ? 'none' : 'block';
@@ -12318,7 +12327,14 @@ function _wsToggleDetail(recordId, { detailPrefix, onOpen, focus = false } = {})
   ownCard?.classList.contains('pe-row') && ownCard.classList.toggle('pe-open', !isOpen);
   if (!isOpen) {
     const card = detail.closest('.doc-item');
-    if (card) setTimeout(() => card.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 30);
+    if (card) setTimeout(() => {
+      if (returnScroll) {
+        const scroller = document.querySelector('#bottomContent .bottom-scroll-area');
+        if (scroller) scroller.scrollTop = returnScroll.scrollPosition;
+      } else {
+        card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    }, 30);
   }
 }
 
@@ -15208,7 +15224,10 @@ function toggleRecordDetail(recordId, tabKey) {
   if (!detail) return;
   const card = detail.closest('.doc-item');
   const isOpen = card?.classList.contains('record-expanded') === true;
-  if (!isOpen) focusBottomCard(card);
+  if (!isOpen) {
+    window._peClearTaskReturnTarget?.();
+    focusBottomCard(card);
+  }
   if (!isOpen) {
     const cached = (recordsCache[tabKey] || []).find(r => String(r.id) === String(recordId));
     rcEnsureRecordDetail(detail, tabKey, recordId);
@@ -15223,6 +15242,65 @@ function toggleRecordDetail(recordId, tabKey) {
     if (card) {
       setTimeout(() => card.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 30);
     }
+  }
+}
+
+function _peBottomBackDefaultText() {
+  const card = document.querySelector('#recordsList > .doc-item.bottom-item-focused');
+  const backKey = card?.getAttribute('data-tab-key');
+  return backKey === 'planning-execution' ? '← Back to activities'
+    : backKey === 'work-center' ? '← Back to all tasks' : '← Back to all records';
+}
+
+window._peBottomBackDefaultText = _peBottomBackDefaultText;
+
+function _peSyncTaskReturnLabels() {
+  const target = window._peTaskReturnTarget;
+  const label = target ? `${t('Back to:')} ${target.title}` : t('Back to list');
+  const focusLabel = document.querySelector('#focusBar span:not(.fb-arrow)');
+  if (focusLabel) focusLabel.textContent = label;
+  const back = document.getElementById('bottomListBack');
+  if (back) back.textContent = target ? `← ${label}` : _peBottomBackDefaultText();
+}
+
+window._peSyncTaskReturnLabels = _peSyncTaskReturnLabels;
+
+function _peSetTaskReturnTarget(target) {
+  const scrollPosition = Number(target?.scrollPosition);
+  window._peTaskReturnTarget = {
+    activityId: String(target?.activityId || ''),
+    title: String(target?.title || ''),
+    tab: 'work',
+    scrollPosition: Number.isFinite(scrollPosition) ? Math.max(0, scrollPosition) : 0,
+  };
+  window._peSyncTaskReturnLabels?.();
+}
+window._peSetTaskReturnTarget = _peSetTaskReturnTarget;
+
+function _peClearTaskReturnTarget() {
+  window._peTaskReturnTarget = null;
+  window._peSyncTaskReturnLabels?.();
+}
+window._peClearTaskReturnTarget = _peClearTaskReturnTarget;
+
+async function _peReturnToTaskOrigin() {
+  const target = window._peTaskReturnTarget;
+  if (!target) return false;
+  _peClearTaskReturnTarget();
+  window._peTaskReturnOpening = target;
+  try {
+    sessionStorage.setItem(`pe-activity-tab-${target.activityId}`, target.tab);
+    const opened = await _openRecordNotification('planning_execution', target.activityId);
+    if (!opened) throw new Error('The activity could not be reopened.');
+    const scroller = document.querySelector('#bottomContent .bottom-scroll-area');
+    if (scroller) scroller.scrollTop = target.scrollPosition;
+    return true;
+  } catch (error) {
+    console.error('Could not return to the activity:', error);
+    _showNotificationOpenError(error.message || 'The activity could not be reopened.');
+    return false;
+  } finally {
+    window._peTaskReturnOpening = null;
   }
 }
 
@@ -15244,13 +15322,17 @@ function focusBottomCard(card) {
     back.id = 'bottomListBack';
     back.className = 'bottom-list-back';
     back.setAttribute('data-action', 'bottom-list-back');
-    const backKey = card.getAttribute('data-tab-key');
-    back.textContent = backKey === 'planning-execution' ? '← Back to activities' : backKey === 'work-center' ? '← Back to all tasks' : '← Back to all records';
+    back.textContent = _peBottomBackDefaultText();
     list.insertBefore(back, card);
+    window._peSyncTaskReturnLabels?.();
   }
 }
 
 function restoreBottomList() {
+  if (window._peTaskReturnTarget) {
+    _peReturnToTaskOrigin();
+    return;
+  }
   const list = document.getElementById('recordsList');
   if (!list) return;
   document.getElementById('bottomListBack')?.remove();
@@ -15274,6 +15356,7 @@ function openPreviousRecordCard(recordId, tabKey) {
   }
   recordsFilterState[tabKey] = 'all';
   rcApplyRecordsFilter();
+  window._peClearTaskReturnTarget?.();
   restoreBottomList();
   toggleRecordDetail(recordId, tabKey);
   return true;
@@ -17277,6 +17360,7 @@ async function _openNotificationTarget(target) {
   const { entityType, entityId, message = '' } = target || {};
   sessionStorage.removeItem(PENDING_NOTIFICATION_KEY);
   if (!entityType || !entityId) return false;
+  window._peClearTaskReturnTarget?.();
   // A reviewer opening a verification request stays in the side panel instead of closing and reopening it.
   if (!(entityType === 'activity_verification' && wcSide(window.currentUserRole) !== 'Contractor')) collapseGrayPart();
 
@@ -17461,6 +17545,7 @@ async function _openActivityCardInPanel(activityId) {
 }
 
 async function _openRecordNotification(entityType, entityId, waitMs = 6000) {
+  window._peClearTaskReturnTarget?.();
   const tableTabs = {
     contractual_records: 'contractual',
     administrative_records: 'administrative',
@@ -17495,7 +17580,9 @@ async function _openRecordNotification(entityType, entityId, waitMs = 6000) {
   const card = Array.from(document.querySelectorAll(`.doc-item[data-tab-key="${tabKey}"]`))
     .find(item => String(item.getAttribute('data-id')) === String(entityId));
   if (!card) return false;
-  card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  const returningToTaskOrigin = window._peTaskReturnOpening
+    && String(window._peTaskReturnOpening.activityId) === String(entityId);
+  if (!returningToTaskOrigin) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
   const detailId = tabKey === 'planning-execution' ? `pe-detail-${entityId}` : `detail-${entityId}`;
   const detail = document.getElementById(detailId);
   if (detail && detail.style.display === 'none') toggleRecordDetail(entityId, tabKey);
@@ -25285,7 +25372,17 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
         <div style="margin-top:8px;">${plannedResourceHtml}</div>
       </details>` : ''}
     </section>`;
-  const taskRows = tasks.length ? tasks.map(task => {
+  const canReviewTaskReports = viewerSide === 'Contractor'
+    && typeof isWCLeader === 'function' && isWCLeader(window.currentUserRole);
+  const orderedTasks = tasks.map((task, index) => {
+    const status = String(task.derived_status || task.status || '').toLowerCase().replace(/_/g, ' ');
+    const rank = status === 'delayed' ? 0
+      : status === 'behind' || task.is_behind ? 1
+        : status === 'completed' || status === 'closed' ? 4
+          : Number(task.pending_report_count) > 0 ? 2 : 3;
+    return { task, index, rank };
+  }).sort((a, b) => a.rank - b.rank || a.index - b.index).map(({ task }) => task);
+  const taskRows = orderedTasks.length ? orderedTasks.map(task => {
     const tStatus = String(task.derived_status || task.status || 'not_started');
     const tCls = tStatus === 'Completed' || tStatus === 'completed' ? 'pe-tchip--ok'
       : tStatus === 'Ongoing' || tStatus === 'ongoing' ? 'pe-tchip--active'
@@ -25294,34 +25391,41 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
     const tPct = Math.max(0, Math.min(100, Number(task.progress_pct) || 0));
     const people = (task.assigned_members || []).map(member => member.name || member.full_name || member.email || member.position || 'Team member').join(', ') || 'Not assigned';
     const pendingReports = Number(task.pending_report_count) || 0;
+    const target = task.target_quantity == null ? null : Number(task.target_quantity);
+    const done = target == null ? null : Math.round((target * tPct / 100) * 1000) / 1000;
+    const measured = ['quantity', 'count'].includes(activity.activity_type) && target != null;
+    const doneText = measured
+      ? `${_peL('Done', 'Réalisé')} ${done} ${_peL('of', 'sur')} ${target} ${activity.unit || ''}`.trim()
+      : `${tPct}% ${_peL('done', 'réalisé')}`;
+    const shortfall = task.is_behind
+      ? measured
+        ? `${_peL('Shortfall:', 'Écart :')} ${Math.max(0, Math.round((Number(task.expected_quantity) - done) * 1000) / 1000)} ${activity.unit || ''}`.trim()
+        : `${_peL('Shortfall:', 'Écart :')} ${Math.max(0, Number(task.planned_pct_today) - tPct)}%`
+      : '';
     const waitingFor = (Array.isArray(task.waiting_for) ? task.waiting_for : [])
       .filter(predecessor => Number(predecessor.progress_pct) < 100);
-    const taskEstimate = Number.isFinite(Number(task.planned_pct_today))
-      ? ['quantity', 'count'].includes(activity.activity_type) && task.target_quantity != null
-        ? `Planned (estimate): expected ${Number(task.expected_quantity) || 0} ${activity.unit || ''}, done ${Math.round(Number(task.target_quantity) * tPct) / 100} ${activity.unit || ''}, short ${Math.max(0, (Number(task.expected_quantity) || 0) - Number(task.target_quantity) * tPct / 100)} ${activity.unit || ''}`
-        : `Planned (estimate): ${Number(task.planned_pct_today)}%, done ${tPct}%, short ${Math.max(0, Number(task.planned_pct_today) - tPct)}%`
-      : '';
     const stageChips = (task.stages || []).map(stage => `<span class="pe-stage${stage.completed_at ? ' pe-stage--done' : ''}">${stage.completed_at ? '✓ ' : ''}${escapeHtml(stage.title)}${stage.is_hold_point ? ' · hold point' : ''}${stage.hold_verified_at ? ' · verified' : ''}</span>`).join('');
     return `
-    <button type="button" class="pe-task" data-pe-open-task="${escapeHtml(String(task.id))}" aria-label="Open task ${escapeHtml(task.title || 'Untitled task')} in Work Centre">
-      <span style="flex:1;min-width:220px;display:block;">
-        <span style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <strong style="font-size:14px;">${escapeHtml(task.title || 'Untitled task')}</strong>
-          <span class="pe-tchip ${tCls}">${escapeHtml(tStatus.replace(/_/g, ' '))}</span>
-          ${pendingReports ? `<span class="pe-chip-warn">${pendingReports} to review</span>` : ''}
+    <div style="display:flex;align-items:stretch;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+      <button type="button" class="pe-task" style="flex:1 1 270px;width:auto;margin:0;" data-pe-open-task="${escapeHtml(String(task.id))}" aria-label="Open task ${escapeHtml(task.title || 'Untitled task')} in Work Centre">
+        <span style="flex:1;min-width:220px;display:block;">
+          <span style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <strong style="font-size:14px;">${escapeHtml(task.title || 'Untitled task')}</strong>
+            <span class="pe-tchip ${tCls}">${escapeHtml(tStatus.replace(/_/g, ' '))}</span>
+          </span>
+          <span style="display:block;font-size:12px;color:#475569;margin-top:4px;">${escapeHtml(people)} · ${_peL('End', 'Fin')} ${escapeHtml(dateText(task.end_date))} · ${_peL('Share', 'Part')} ${Number(task.weight_pct) || 0}%</span>
+          <span style="display:flex;align-items:center;gap:10px;margin-top:8px;">
+            <span class="pe-bar"><i style="width:${tPct}%;background:#0f766e;"></i></span>
+            <strong style="font-size:12px;">${escapeHtml(doneText)}</strong>
+          </span>
+          ${shortfall ? `<span style="display:block;margin-top:5px;font-size:12px;color:#92400e;">${escapeHtml(shortfall)}</span>` : ''}
+          ${waitingFor.map(predecessor => `<span style="display:block;margin-top:5px;font-size:12px;color:#92400e;">Waiting for: ${escapeHtml(predecessor.title || 'Earlier task')}</span>`).join('')}
+          ${stageChips ? `<span style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">${stageChips}</span>` : ''}
         </span>
-        <span style="display:block;font-size:12px;color:#475569;margin-top:4px;">${escapeHtml(people)} · ${escapeHtml(dateText(task.start_date))} – ${escapeHtml(dateText(task.end_date))} · ${Number(task.weight_pct) || 0}% of activity</span>
-        <span style="display:flex;align-items:center;gap:10px;margin-top:8px;">
-          <span class="pe-bar"><i style="width:${tPct}%;background:#0f766e;"></i></span>
-          <strong style="font-size:12px;">${tPct}%</strong>
-          ${task.target_quantity != null ? `<span style="font-size:12px;color:#475569;">Target ${Number(task.target_quantity)} ${escapeHtml(activity.unit || '')}</span>` : ''}
-        </span>
-        ${waitingFor.map(predecessor => `<span style="display:block;margin-top:5px;font-size:12px;color:#92400e;">Waiting for: ${escapeHtml(predecessor.title || 'Earlier task')}</span>`).join('')}
-        ${taskEstimate ? `<span style="display:block;margin-top:5px;font-size:12px;color:#475569;">${escapeHtml(taskEstimate)}</span>` : ''}
-        ${stageChips ? `<span style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">${stageChips}</span>` : ''}
-      </span>
-      <span class="pe-task-open">Open in Work Centre <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
-    </button>`;
+        <span class="pe-task-open">${_peL('Open in Work Centre', 'Ouvrir dans le centre de travail')} <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+      </button>
+      ${canReviewTaskReports && pendingReports ? `<button type="button" class="rc-btn rc-btn--sm" data-pe-open-task="${escapeHtml(String(task.id))}" data-pe-review-task aria-label="${_peL('Review', 'Examiner')} ${pendingReports} ${_peL(pendingReports === 1 ? 'report' : 'reports', pendingReports === 1 ? 'rapport' : 'rapports')} ${_peL('for', 'pour')} ${escapeHtml(task.title || 'Untitled task')}">${_peL('Review', 'Examiner')} ${pendingReports} ${_peL(pendingReports === 1 ? 'report' : 'reports', pendingReports === 1 ? 'rapport' : 'rapports')}</button>` : ''}
+    </div>`;
   }).join('') : '<p style="color:#475569;">No tasks have been added to this activity yet.</p>';
   const orderedReports = [...reports].sort((a, b) => String(a.report_date).localeCompare(String(b.report_date)) ||
     String(a.submitted_at).localeCompare(String(b.submitted_at)));
@@ -25370,6 +25474,7 @@ function _peActivityCardHtml(card, verificationData = { verifications: [], rewor
       <div class="pe-rep-body">
         <div class="pe-label">Work done</div>
         <div class="pe-text">${escapeHtml(report.work_done || report.notes || 'No description.')}</div>
+        ${report.issues ? `<div class="pe-label" style="margin-top:10px;">${_peL('Issues', 'Problèmes')}</div><div class="pe-text">${escapeHtml(report.issues)}</div>` : ''}
         <div class="pe-label" style="margin-top:10px;">Evidence</div>${files || '<span style="color:#64748b;">None</span>'}
       </div>
     </details>`;
@@ -26491,8 +26596,17 @@ function _peWireActivityCard(recordId, card, cachedRecord, verificationData) {
     }
   }));
   container.querySelectorAll('[data-pe-open-task]').forEach(button => button.addEventListener('click', async () => {
-    const opened = await _openRecordNotification('work_center_task', button.getAttribute('data-pe-open-task'));
-    if (!opened) _peShowActivityNotice(recordId, 'Could not open this task in Work Centre.', true);
+    const scrollPosition = document.querySelector('#bottomContent .bottom-scroll-area')?.scrollTop || 0;
+    const taskId = button.getAttribute('data-pe-open-task');
+    if (button.hasAttribute('data-pe-review-task')) sessionStorage.setItem(`wc-task-tab-${taskId}`, 'reports');
+    const opened = await _openRecordNotification('work_center_task', taskId);
+    if (opened) {
+      _peSetTaskReturnTarget({
+        activityId: recordId, title: card.activity?.title || '', tab: 'work', scrollPosition,
+      });
+    } else {
+      _peShowActivityNotice(recordId, 'Could not open this task in Work Centre.', true);
+    }
   }));
   container.querySelectorAll('[data-pe-action="add-task"]').forEach(button => button.addEventListener('click', () => {
     sessionStorage.setItem('wc-create-activity-id', String(button.dataset.activityId));
